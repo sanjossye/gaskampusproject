@@ -30,7 +30,6 @@ class _PromoScreenState extends State<PromoScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg     = isDark ? kBgDark : kBgLight;
     final tp     = isDark ? Colors.white : const Color(0xFF0F1A02);
     final ts     = isDark ? const Color(0xFF8A9E70) : const Color(0xFF6B7A5A);
     final border = isDark ? kBorderDark : kBorderLight;
@@ -49,17 +48,9 @@ class _PromoScreenState extends State<PromoScreen> {
         if (_selectedTab == 0) ...[
           // TAB 0: VOUCHER SAYA
           SliverToBoxAdapter(child: _buildHeroBanner()),
-          StreamBuilder<List<VoucherModel>>(
-            stream: VoucherService.streamActiveVouchers(),
-            builder: (context, snapshot) {
-              final vouchers = snapshot.data ?? [];
-              final countText = '${vouchers.length} Siap Pakai';
-              return SliverToBoxAdapter(
-                child: _buildSectionHead('Voucher Tersedia', countText, tp),
-              );
-            },
+          SliverToBoxAdapter(
+            child: _buildVouchersSection(tp, ts, card, border),
           ),
-          SliverToBoxAdapter(child: _buildVouchers(tp, ts, card, border, bg)),
         ] else if (_selectedTab == 1) ...[
           // TAB 1: PROMO MENARIK MAHASISWA
           SliverToBoxAdapter(child: _buildPromoFilterPills(tp, ts, card, border)),
@@ -280,40 +271,48 @@ class _PromoScreenState extends State<PromoScreen> {
     }
   }
 
-  Widget _buildVouchers(Color tp, Color ts, Color card, Color border, Color bg) {
+  Widget _buildVouchersSection(Color tp, Color ts, Color card, Color border) {
     return StreamBuilder<List<VoucherModel>>(
       stream: VoucherService.streamActiveVouchers(),
       builder: (context, snapshot) {
         final vouchers = snapshot.data ?? [];
-        if (vouchers.isEmpty) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-            child: Center(
-              child: Text(
-                'Belum ada voucher aktif saat ini',
-                style: _body(ts, 13, FontWeight.w500),
-              ),
-            ),
-          );
-        }
+        final countText = '${vouchers.length} Siap Pakai';
 
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Column(
-            children: vouchers.map((v) {
-              final item = {
-                'title': v.title,
-                'desc': v.description.isNotEmpty
-                    ? v.description
-                    : 'Potongan ${v.discountType == 'percent' ? '${v.discountValue}%' : 'Rp ${v.discountValue}'} min. order Rp ${v.minOrder}',
-                'date': v.validUntilText,
-                'code': v.code,
-                'icon': _getVoucherCategoryIcon(v.category),
-                'badge': v.category,
-              };
-              return _buildVoucherCard(item, tp, ts, card, border);
-            }).toList(),
-          ),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildSectionHead('Voucher Tersedia', countText, tp),
+            if (vouchers.isEmpty)
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                child: Center(
+                  child: Text(
+                    'Belum ada voucher aktif saat ini',
+                    style: _body(ts, 13, FontWeight.w500),
+                  ),
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Column(
+                  children: vouchers.map((v) {
+                    final item = {
+                      'title': v.title,
+                      'desc': v.description.isNotEmpty
+                          ? v.description
+                          : 'Potongan ${v.discountType == 'percent' ? '${v.discountValue}%' : 'Rp ${v.discountValue}'} min. order Rp ${v.minOrder}',
+                      'date': v.validUntilText,
+                      'code': v.code,
+                      'icon': _getVoucherCategoryIcon(v.category),
+                      'badge': v.category,
+                    };
+                    return _buildVoucherCard(item, tp, ts, card, border);
+                  }).toList(),
+                ),
+              ),
+          ],
         );
       },
     );
@@ -470,6 +469,7 @@ class _PromoScreenState extends State<PromoScreen> {
         'subtitle': 'Naik Ojek Kampus 5x Gratis 1x Perjalanan!',
         'desc': 'Berlaku rute dari halte/asrama ke seluruh gedung ujian fakultas.',
         'tag': 'EVENT KAMPUS',
+        'filter': 'Antar Kampus',
         'icon': Icons.menu_book_rounded,
         'badgeColor': const Color(0xFFC0F637),
         'textColor': kTextOnPrimary,
@@ -480,6 +480,7 @@ class _PromoScreenState extends State<PromoScreen> {
         'subtitle': 'Potongan Rp8.000 Jam 11:30 - 13:30',
         'desc': 'Khusus pemesanan menu kantin saat jam istirahat kuliah.',
         'tag': 'KANTIN MAKAN',
+        'filter': 'Kantin Makan',
         'icon': Icons.lunch_dining_rounded,
         'badgeColor': const Color(0xFFFF9F43),
         'textColor': Colors.white,
@@ -490,6 +491,7 @@ class _PromoScreenState extends State<PromoScreen> {
         'subtitle': 'Hemat Rp3.000 Bareng Driver Mahasiswa',
         'desc': 'Pilih driver mahasiswa satu fakultas untuk tarif lebih ramah kantong.',
         'tag': 'RIDE SHARING',
+        'filter': 'Antar Kampus',
         'icon': Icons.people_alt_rounded,
         'badgeColor': const Color(0xFF54A0FF),
         'textColor': Colors.white,
@@ -500,6 +502,7 @@ class _PromoScreenState extends State<PromoScreen> {
         'subtitle': 'Dapatkan Koin Kampus s/d 10.000 Koin',
         'desc': 'Top up & transaksi apapun di hari Rabu dapat koin berlimpah.',
         'tag': 'GASPAY',
+        'filter': 'GasPay',
         'icon': Icons.savings_rounded,
         'badgeColor': const Color(0xFF1DD1A1),
         'textColor': Colors.white,
@@ -510,6 +513,7 @@ class _PromoScreenState extends State<PromoScreen> {
         'subtitle': 'Biaya Jasa Cuma Rp3.000!',
         'desc': 'Driver mahasiswa siap belikan dan antar modul langsung ke mejamu.',
         'tag': 'JASTIP ATK',
+        'filter': 'Jastip ATK',
         'icon': Icons.print_rounded,
         'badgeColor': const Color(0xFFA55EEA),
         'textColor': Colors.white,
@@ -517,10 +521,14 @@ class _PromoScreenState extends State<PromoScreen> {
       },
     ];
 
+    final filteredPromos = _promoFilter == 'Semua'
+        ? promoList
+        : promoList.where((p) => p['filter'] == _promoFilter).toList();
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       child: Column(
-        children: promoList.map((p) {
+        children: filteredPromos.map((p) {
           return Container(
             margin: const EdgeInsets.only(bottom: 14),
             decoration: BoxDecoration(

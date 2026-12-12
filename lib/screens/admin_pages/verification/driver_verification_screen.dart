@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
+import '../admin_theme.dart';
 
-const Color kPrimary = Color(0xFF68CD5C);
-const Color kBgDark = Color(0xFF1D2210);
-const Color kBgLight = Color(0xFFF7F8F5);
+const Color kPrimary = AdminTheme.primary;
+const Color kBgDark = AdminTheme.bgDark;
+const Color kBgLight = AdminTheme.bgLight;
 
 class DriverVerificationScreen extends StatefulWidget {
   final int initialTab; // 0: Mahasiswa, 1: Umum
@@ -339,10 +340,10 @@ class _DriverVerificationScreenState extends State<DriverVerificationScreen>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? kBgDark : kBgLight;
-    final cardBg = isDark ? const Color(0xFF1A1F0C) : Colors.white;
-    final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-    final borderColor = isDark ? const Color(0xFF2A3518) : const Color(0xFFE2E8F0);
+    final bg = AdminTheme.bg(isDark);
+    final cardBg = AdminTheme.card(isDark);
+    final textColorPrimary = AdminTheme.textPrimary(isDark);
+    final borderColor = AdminTheme.border(isDark);
 
     return Scaffold(
       backgroundColor: bg,
@@ -362,7 +363,7 @@ class _DriverVerificationScreenState extends State<DriverVerificationScreen>
           child: Container(
             margin: const EdgeInsets.symmetric(horizontal: 20),
             decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF0F1405) : Colors.grey.shade200,
+              color: isDark ? AdminTheme.navDark : const Color(0xFFE9ECEF),
               borderRadius: BorderRadius.circular(12),
             ),
             child: TabBar(

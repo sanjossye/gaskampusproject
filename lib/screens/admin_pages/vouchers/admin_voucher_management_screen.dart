@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 import '../../../models/voucher_model.dart';
 import '../../../services/voucher_service.dart';
+import '../admin_theme.dart';
 
-const Color kPrimary = Color(0xFF68CD5C);
-const Color kPrimaryDeep = Color(0xFF8DBF1A);
-const Color kBgDark = Color(0xFF1D2210);
+const Color kPrimary = AdminTheme.primary;
+const Color kPrimaryDeep = AdminTheme.primaryDeep;
+const Color kBgDark = AdminTheme.bgDark;
 
 /// Layar / Manajemen Voucher & Promo lengkap khusus Admin
 class AdminVoucherManagementScreen extends StatefulWidget {
@@ -55,7 +56,7 @@ class _AdminVoucherManagementScreenState
   Color _getCategoryColor(String cat) {
     switch (cat.toUpperCase()) {
       case 'ANTAR':
-        return const Color(0xFF68CD5C);
+        return AdminTheme.primaryDeep;
       case 'MAKAN':
         return const Color(0xFFFF9F43);
       case 'DOMPET':
@@ -92,8 +93,15 @@ class _AdminVoucherManagementScreenState
       text: existingVoucher?.validUntilText ?? 'Hingga 31 Des 2026',
     );
 
-    String category = existingVoucher?.category ?? 'ANTAR';
-    String discountType = existingVoucher?.discountType ?? 'fixed';
+    const validCategories = ['ANTAR', 'MAKAN', 'DOMPET', 'TITIP', 'EVENT'];
+    const validDiscountTypes = ['fixed', 'percent'];
+    final existingCat = existingVoucher?.category.toUpperCase();
+    String category =
+        validCategories.contains(existingCat) ? existingCat! : 'ANTAR';
+    String discountType =
+        validDiscountTypes.contains(existingVoucher?.discountType)
+            ? existingVoucher!.discountType
+            : 'fixed';
 
     showModalBottomSheet(
       context: context,
@@ -103,8 +111,8 @@ class _AdminVoucherManagementScreenState
         return StatefulBuilder(
           builder: (context, setModalState) {
             final isDark = Theme.of(context).brightness == Brightness.dark;
-            final bgCard = isDark ? const Color(0xFF161A0E) : Colors.white;
-            final textColor = isDark ? Colors.white : Colors.black87;
+            final bgCard = AdminTheme.card(isDark);
+            final textColor = AdminTheme.textPrimary(isDark);
 
             return Container(
               height: MediaQuery.of(context).size.height * 0.90,
@@ -137,14 +145,14 @@ class _AdminVoucherManagementScreenState
                         Container(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: kPrimary.withOpacity(0.18),
+                            color: AdminTheme.heroDark,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Icon(
                             isEdit
                                 ? Icons.edit_note_rounded
                                 : Icons.add_circle_outline_rounded,
-                            color: Colors.green[700],
+                            color: AdminTheme.primary,
                             size: 24,
                           ),
                         ),
@@ -467,6 +475,16 @@ class _AdminVoucherManagementScreenState
                               return;
                             }
 
+                            if (discountType == 'percent' && discountVal > 100) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Diskon persentase harus antara 1% hingga 100%.'),
+                                  backgroundColor: Colors.red,
+                                ),
+                              );
+                              return;
+                            }
+
                             final messenger = ScaffoldMessenger.of(context);
                             Navigator.pop(ctx);
 
@@ -554,7 +572,7 @@ class _AdminVoucherManagementScreenState
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1F2612) : const Color(0xFFF6FAF2),
+        color: isDark ? AdminTheme.navDark : const Color(0xFFF6FAF2),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: kPrimary.withOpacity(0.5), width: 1.5),
       ),
@@ -674,12 +692,20 @@ class _AdminVoucherManagementScreenState
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
               Navigator.pop(ctx);
-              await VoucherService.deleteVoucher(voucher.id);
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
+              try {
+                await VoucherService.deleteVoucher(voucher.id);
+                messenger.showSnackBar(
                   SnackBar(
                     content: Text('Voucher ${voucher.code} telah dihapus.'),
+                  ),
+                );
+              } catch (e) {
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text('Gagal menghapus voucher: $e'),
+                    backgroundColor: Colors.red,
                   ),
                 );
               }
@@ -694,11 +720,11 @@ class _AdminVoucherManagementScreenState
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? kBgDark : const Color(0xFFF7F8F5);
-    final cardBg = isDark ? const Color(0xFF1A1F0C) : Colors.white;
-    final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-    final textColorSecondary = isDark ? Colors.white70 : const Color(0xFF64748B);
-    final borderColor = isDark ? const Color(0xFF2A3518) : const Color(0xFFE2E8F0);
+    final bg = AdminTheme.bg(isDark);
+    final cardBg = AdminTheme.card(isDark);
+    final textColorPrimary = AdminTheme.textPrimary(isDark);
+    final textColorSecondary = AdminTheme.textSecondary(isDark);
+    final borderColor = AdminTheme.border(isDark);
 
     return Scaffold(
       backgroundColor: bg,
@@ -714,10 +740,19 @@ class _AdminVoucherManagementScreenState
           ),
         ),
         actions: [
-          IconButton(
-            tooltip: 'Tambah Voucher Baru',
-            icon: const Icon(Icons.add_circle, color: kPrimary, size: 28),
-            onPressed: () => _showAddOrEditVoucherModal(),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: IconButton(
+              tooltip: 'Tambah Voucher Baru',
+              style: IconButton.styleFrom(
+                backgroundColor: AdminTheme.heroDark,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              icon: const Icon(Icons.add_rounded, color: AdminTheme.primary, size: 22),
+              onPressed: () => _showAddOrEditVoucherModal(),
+            ),
           ),
         ],
       ),
@@ -758,7 +793,7 @@ class _AdminVoucherManagementScreenState
                         label: Text(cat),
                         selected: isSel,
                         selectedColor: kPrimary,
-                        backgroundColor: isDark ? const Color(0xFF232A18) : const Color(0xFFE2E8F0),
+                        backgroundColor: isDark ? AdminTheme.navDark : const Color(0xFFE2E8F0),
                         labelStyle: TextStyle(
                           color: isSel ? Colors.black : textColorPrimary,
                           fontSize: 11,
@@ -884,17 +919,22 @@ class _AdminVoucherManagementScreenState
                                             ),
                                           ),
                                           const SizedBox(width: 6),
-                                          Text(
-                                            'Kode: ${voucher.code}',
-                                            style: TextStyle(
-                                              color: textColorSecondary,
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
+                                          Expanded(
+                                            child: Text(
+                                              'Kode: ${voucher.code}',
+                                              style: TextStyle(
+                                                color: textColorSecondary,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                              overflow: TextOverflow.ellipsis,
+                                              maxLines: 1,
                                             ),
                                           ),
-                                          const Spacer(),
+                                          const SizedBox(width: 6),
                                           // Status Switch Aktif / Nonaktif
                                           Row(
+                                            mainAxisSize: MainAxisSize.min,
                                             children: [
                                               Text(
                                                 voucher.isActive ? 'Aktif' : 'Nonaktif',
@@ -911,9 +951,24 @@ class _AdminVoucherManagementScreenState
                                                 child: Switch(
                                                   value: voucher.isActive,
                                                   activeColor: kPrimary,
-                                                  onChanged: (val) {
-                                                    VoucherService.toggleVoucherStatus(
-                                                        voucher.id, val);
+                                                  onChanged: (val) async {
+                                                    final messenger =
+                                                        ScaffoldMessenger.of(context);
+                                                    try {
+                                                      await VoucherService
+                                                          .toggleVoucherStatus(
+                                                        voucher.id,
+                                                        val,
+                                                      );
+                                                    } catch (e) {
+                                                      messenger.showSnackBar(
+                                                        SnackBar(
+                                                          content: Text(
+                                                              'Gagal mengubah status voucher: $e'),
+                                                          backgroundColor: Colors.red,
+                                                        ),
+                                                      );
+                                                    }
                                                   },
                                                 ),
                                               ),

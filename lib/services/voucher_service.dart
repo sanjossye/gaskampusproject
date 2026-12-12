@@ -89,15 +89,13 @@ class VoucherService {
 
   /// Stream voucher aktif untuk Mahasiswa di halaman Promo & Pesanan
   static Stream<List<VoucherModel>> streamActiveVouchers() {
-    return _vouchersCol
-        .where('isActive', isEqualTo: true)
-        .snapshots()
-        .map((snapshot) {
+    return _vouchersCol.snapshots().map((snapshot) {
       if (snapshot.docs.isEmpty) {
         return defaultVouchers;
       }
       final list = snapshot.docs
           .map((doc) => VoucherModel.fromMap(doc.data(), doc.id))
+          .where((v) => v.isActive)
           .toList();
       list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
       return list;
@@ -112,15 +110,17 @@ class VoucherService {
 
   /// Update data voucher
   static Future<void> updateVoucher(VoucherModel voucher) async {
-    await _vouchersCol.doc(voucher.id).update(voucher.toMap());
+    await _vouchersCol
+        .doc(voucher.id)
+        .set(voucher.toMap(), SetOptions(merge: true));
   }
 
   /// Ubah status aktif/nonaktif voucher
   static Future<void> toggleVoucherStatus(String id, bool isActive) async {
-    await _vouchersCol.doc(id).update({
+    await _vouchersCol.doc(id).set({
       'isActive': isActive,
       'updatedAt': DateTime.now().toIso8601String(),
-    });
+    }, SetOptions(merge: true));
   }
 
   /// Hapus voucher dari Firestore
@@ -135,8 +135,8 @@ class VoucherService {
       if (snap.docs.isEmpty) {
         final batch = _firestore.batch();
         for (final v in defaultVouchers) {
-          final ref = _vouchersCol.doc();
-          batch.set(ref, v.toMap());
+          final ref = _vouchersCol.doc(v.id);
+          batch.set(ref, v.toMap(), SetOptions(merge: true));
         }
         await batch.commit();
       }

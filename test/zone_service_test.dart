@@ -131,7 +131,7 @@ void main() {
     // Titik manual dipilih agar pasti di dalam polygon (bukan centroid)
 
     test('titik di Zona A (tengah)', () {
-      // A: lat ~3.5630, lng ~3.5591 → pakai titik aman dalam bounding box
+      // A: lat ~3.5630, lng ~98.6590 → pakai titik aman dalam bounding box
       final p = LatLng(3.5630, 98.6590);
       expect(zoneOfPoint(p, _allZones), 'A');
     });
@@ -224,6 +224,8 @@ void main() {
       expect(corruptedDoc.name, 'Zona Y');
       expect(corruptedDoc.polygon, hasLength(1));
       expect(corruptedDoc.places, isEmpty);
+      // Zona dengan < 3 titik (bukan polygon valid) juga tidak boleh cocok meski dekat titiknya
+      expect(zoneOfPoint(const LatLng(3.5630, 98.6590), [corruptedDoc]), isNull);
     });
   });
 

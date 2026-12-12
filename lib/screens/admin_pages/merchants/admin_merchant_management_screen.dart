@@ -3,10 +3,11 @@ import 'package:flutter/services.dart';
 import '../../../models/merchant_model.dart';
 import '../../../services/admin_merchant_service.dart';
 import '../../../services/merchant_service.dart';
+import '../admin_theme.dart';
 
-const Color kPrimary = Color(0xFF68CD5C);
-const Color kBgDark = Color(0xFF1D2210);
-const Color kBgLight = Color(0xFFF7F8F5);
+const Color kPrimary = AdminTheme.primary;
+const Color kBgDark = AdminTheme.bgDark;
+const Color kBgLight = AdminTheme.bgLight;
 
 class AdminMerchantManagementScreen extends StatefulWidget {
   const AdminMerchantManagementScreen({super.key});
@@ -41,7 +42,7 @@ class _AdminMerchantManagementScreenState
       case 'Snack & Bakery':
         return const Color(0xFFA55EEA);
       default:
-        return Colors.green;
+        return AdminTheme.primaryDeep;
     }
   }
 
@@ -82,9 +83,9 @@ class _AdminMerchantManagementScreenState
         return StatefulBuilder(
           builder: (context, setModalState) {
             final isDark = Theme.of(context).brightness == Brightness.dark;
-            final bgCard = isDark ? const Color(0xFF161A0E) : Colors.white;
-            final textColor = isDark ? Colors.white : Colors.black87;
-            final textSec = isDark ? Colors.white70 : Colors.black54;
+            final bgCard = AdminTheme.card(isDark);
+            final textColor = AdminTheme.textPrimary(isDark);
+            final textSec = AdminTheme.textSecondary(isDark);
 
             return Container(
               height: MediaQuery.of(context).size.height * 0.90,
@@ -120,12 +121,12 @@ class _AdminMerchantManagementScreenState
                         Container(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: kPrimary.withValues(alpha: 0.18),
+                            color: AdminTheme.heroDark,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: const Icon(
                             Icons.store_mall_directory_rounded,
-                            color: Colors.green,
+                            color: AdminTheme.primary,
                             size: 24,
                           ),
                         ),
@@ -457,10 +458,10 @@ class _AdminMerchantManagementScreenState
                                     bannerTheme: selectedTheme,
                                   );
 
+                                  if (!context.mounted) return;
                                   setModalState(() => isLoading = false);
 
                                   if (res['success'] == true) {
-                                    if (!context.mounted) return;
                                     Navigator.pop(ctx);
                                     _showSuccessRegisteredDialog(
                                       storeName: storeName,
@@ -469,7 +470,6 @@ class _AdminMerchantManagementScreenState
                                       password: password,
                                     );
                                   } else {
-                                    if (!context.mounted) return;
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
                                         content: Text(res['error'] ??
@@ -599,7 +599,9 @@ class _AdminMerchantManagementScreenState
     final headlineCtrl =
         TextEditingController(text: merchant.bannerHeadline);
 
-    String category = merchant.category;
+    String category = kMerchantCategories.contains(merchant.category)
+        ? merchant.category
+        : kMerchantCategories.last;
     String theme = merchant.bannerTheme;
 
     showModalBottomSheet(
@@ -610,8 +612,8 @@ class _AdminMerchantManagementScreenState
         return StatefulBuilder(
           builder: (context, setModalState) {
             final isDark = Theme.of(context).brightness == Brightness.dark;
-            final bgCard = isDark ? const Color(0xFF161A0E) : Colors.white;
-            final textColor = isDark ? Colors.white : Colors.black87;
+            final bgCard = AdminTheme.card(isDark);
+            final textColor = AdminTheme.textPrimary(isDark);
 
             return Container(
               height: MediaQuery.of(context).size.height * 0.85,
@@ -641,8 +643,8 @@ class _AdminMerchantManagementScreenState
                         horizontal: 20, vertical: 8),
                     child: Row(
                       children: [
-                        const Icon(Icons.edit_note_rounded,
-                            color: Colors.green, size: 24),
+                        Icon(Icons.edit_note_rounded,
+                            color: AdminTheme.accentText(isDark), size: 24),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
@@ -762,24 +764,44 @@ class _AdminMerchantManagementScreenState
                             ),
                           ),
                           onPressed: () async {
+                            if (nameCtrl.text.trim().isEmpty ||
+                                addressCtrl.text.trim().isEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                      'Nama kantin dan alamat tidak boleh kosong.'),
+                                  backgroundColor: Colors.red,
+                                ),
+                              );
+                              return;
+                            }
                             final messenger = ScaffoldMessenger.of(context);
                             Navigator.pop(ctx);
-                            await AdminMerchantService.updateMerchant(
-                              merchantId: merchant.id,
-                              name: nameCtrl.text,
-                              ownerName: ownerCtrl.text,
-                              phone: phoneCtrl.text,
-                              category: category,
-                              address: addressCtrl.text,
-                              bannerHeadline: headlineCtrl.text,
-                              bannerTheme: theme,
-                            );
-                            messenger.showSnackBar(
-                              const SnackBar(
-                                content: Text('Data toko berhasil diubah.'),
-                                backgroundColor: Colors.green,
-                              ),
-                            );
+                            try {
+                              await AdminMerchantService.updateMerchant(
+                                merchantId: merchant.id,
+                                name: nameCtrl.text,
+                                ownerName: ownerCtrl.text,
+                                phone: phoneCtrl.text,
+                                category: category,
+                                address: addressCtrl.text,
+                                bannerHeadline: headlineCtrl.text,
+                                bannerTheme: theme,
+                              );
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text('Data toko berhasil diubah.'),
+                                  backgroundColor: Colors.green,
+                                ),
+                              );
+                            } catch (e) {
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text('Gagal mengubah data toko: $e'),
+                                  backgroundColor: Colors.red,
+                                ),
+                              );
+                            }
                           },
                           child: const Text('Simpan Perubahan',
                               style: TextStyle(fontWeight: FontWeight.bold)),
@@ -818,13 +840,22 @@ class _AdminMerchantManagementScreenState
             onPressed: () async {
               final messenger = ScaffoldMessenger.of(context);
               Navigator.pop(ctx);
-              await AdminMerchantService.deleteMerchant(merchant.id);
-              messenger.showSnackBar(
-                SnackBar(
-                  content: Text('Toko "${merchant.name}" berhasil dihapus.'),
-                  backgroundColor: Colors.red,
-                ),
-              );
+              try {
+                await AdminMerchantService.deleteMerchant(merchant.id);
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text('Toko "${merchant.name}" berhasil dihapus.'),
+                    backgroundColor: Colors.red,
+                  ),
+                );
+              } catch (e) {
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text('Gagal menghapus toko: $e'),
+                    backgroundColor: Colors.red,
+                  ),
+                );
+              }
             },
             child: const Text('Hapus Toko'),
           ),
@@ -836,12 +867,11 @@ class _AdminMerchantManagementScreenState
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? kBgDark : kBgLight;
-    final cardBg = isDark ? const Color(0xFF161A0E) : Colors.white;
-    final textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-    final textSecondary = isDark ? Colors.white60 : const Color(0xFF64748B);
-    final borderColor =
-        isDark ? const Color(0xFF2A3518) : const Color(0xFFE2E8F0);
+    final bg = AdminTheme.bg(isDark);
+    final cardBg = AdminTheme.card(isDark);
+    final textPrimary = AdminTheme.textPrimary(isDark);
+    final textSecondary = AdminTheme.textSecondary(isDark);
+    final borderColor = AdminTheme.border(isDark);
 
     return Scaffold(
       backgroundColor: bg,
@@ -1334,8 +1364,8 @@ class _AdminMerchantManagementScreenState
                       ),
                       child: Text(
                         '${merchant.menus.length} Menu',
-                        style: const TextStyle(
-                          color: Colors.green,
+                        style: TextStyle(
+                          color: AdminTheme.accentText(isDark),
                           fontSize: 10,
                           fontWeight: FontWeight.bold,
                         ),
@@ -1358,8 +1388,19 @@ class _AdminMerchantManagementScreenState
                             value: merchant.isOpen,
                             activeColor: kPrimary,
                             onChanged: (val) async {
-                              await AdminMerchantService.toggleStoreOpen(
-                                  merchant.id, val);
+                              final messenger = ScaffoldMessenger.of(context);
+                              try {
+                                await AdminMerchantService.toggleStoreOpen(
+                                    merchant.id, val);
+                              } catch (e) {
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                        'Gagal mengubah status toko: $e'),
+                                    backgroundColor: Colors.red,
+                                  ),
+                                );
+                              }
                             },
                           ),
                         ),

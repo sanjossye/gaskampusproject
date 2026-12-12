@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
+import '../admin_theme.dart';
 
-const Color kPrimary = Color(0xFF68CD5C);
-const Color kBgDark = Color(0xFF1D2210);
-const Color kBgLight = Color(0xFFF7F8F5);
+const Color kPrimary = AdminTheme.primary;
+const Color kBgDark = AdminTheme.bgDark;
+const Color kBgLight = AdminTheme.bgLight;
 
 class AdminOrdersScreen extends StatefulWidget {
   final String initialFilter;
@@ -206,10 +207,10 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? kBgDark : kBgLight;
-    final cardBg = isDark ? const Color(0xFF1A1F0C) : Colors.white;
-    final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-    final borderColor = isDark ? const Color(0xFF2A3518) : const Color(0xFFE2E8F0);
+    final bg = AdminTheme.bg(isDark);
+    final cardBg = AdminTheme.card(isDark);
+    final textColorPrimary = AdminTheme.textPrimary(isDark);
+    final borderColor = AdminTheme.border(isDark);
 
     final filteredOrders = _orders.where((o) {
       final matchesSearch = o['id'].toString().toLowerCase().contains(_searchQuery) ||
@@ -389,7 +390,11 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
                                   Expanded(
                                     child: Row(
                                       children: [
-                                        Icon(order['serviceIcon'] as IconData, size: 18, color: kPrimary),
+                                        Icon(
+                                          order['serviceIcon'] as IconData,
+                                          size: 18,
+                                          color: AdminTheme.accentText(isDark),
+                                        ),
                                         const SizedBox(width: 6),
                                         Text(
                                           order['id'],

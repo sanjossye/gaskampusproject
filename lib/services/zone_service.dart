@@ -374,7 +374,8 @@ double haversineKm(LatLng a, LatLng b) {
           math.cos(_rad(b.latitude)) *
           math.sin(dLon / 2) *
           math.sin(dLon / 2);
-  return r * 2 * math.atan2(math.sqrt(x), math.sqrt(1 - x));
+  final clamped = x.clamp(0.0, 1.0);
+  return r * 2 * math.atan2(math.sqrt(clamped), math.sqrt(1 - clamped));
 }
 
 double _rad(double deg) => deg * math.pi / 180.0;
@@ -415,6 +416,7 @@ String? zoneOfPoint(LatLng point, List<CampusZone> zones) {
   String? nearest;
   double nearestDist = double.infinity;
   for (final z in zones) {
+    if (z.polygon.length < 3) continue;
     final d = _minDistToPolygonEdgeMeters(point, z.polygon);
     if (d < nearestDist) {
       nearestDist = d;

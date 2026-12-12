@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../../services/fare_pricing_service.dart';
+import '../admin_theme.dart';
 
-const Color kPrimary = Color(0xFF68CD5C);
-const Color kBgDark = Color(0xFF1D2210);
+const Color kPrimary = AdminTheme.primary;
+const Color kBgDark = AdminTheme.bgDark;
 
 /// Dialog / Modal Pengaturan Tarif Ojek Jarak Kampus khusus Admin
 class AdminFareSettingsModal extends StatefulWidget {
@@ -200,9 +201,9 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgCard = isDark ? const Color(0xFF161A0E) : Colors.white;
-    final textColor = isDark ? Colors.white : Colors.black87;
-    final subColor = isDark ? Colors.white60 : Colors.black54;
+    final bgCard = AdminTheme.card(isDark);
+    final textColor = AdminTheme.textPrimary(isDark);
+    final subColor = AdminTheme.textSecondary(isDark);
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.90,
@@ -233,10 +234,10 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: kPrimary.withOpacity(0.15),
+                    color: AdminTheme.heroDark,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Icon(Icons.price_change_rounded, color: Colors.green, size: 24),
+                  child: const Icon(Icons.price_change_rounded, color: AdminTheme.primary, size: 24),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -290,7 +291,11 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
                             children: [
                               Row(
                                 children: [
-                                  const Icon(Icons.speed_rounded, color: Colors.green, size: 20),
+                                  Icon(
+                                    Icons.speed_rounded,
+                                    color: AdminTheme.accentText(isDark),
+                                    size: 20,
+                                  ),
                                   const SizedBox(width: 8),
                                   Expanded(
                                     child: Text(
@@ -376,7 +381,8 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
                               SwitchListTile(
                                 contentPadding: EdgeInsets.zero,
                                 dense: true,
-                                activeColor: Colors.green,
+                                activeColor: AdminTheme.primary,
+                                activeTrackColor: AdminTheme.primary.withValues(alpha: 0.45),
                                 value: _usePerKmPricing,
                                 onChanged: (val) => setState(() => _usePerKmPricing = val),
                                 title: Text(
@@ -397,7 +403,11 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
                               const Divider(height: 18),
                               Row(
                                 children: [
-                                  const Icon(Icons.discount_outlined, color: Colors.green, size: 18),
+                                  Icon(
+                                    Icons.discount_outlined,
+                                    color: AdminTheme.accentText(isDark),
+                                    size: 18,
+                                  ),
                                   const SizedBox(width: 8),
                                   Expanded(
                                     child: Column(
@@ -483,7 +493,7 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
                         // Tabel Tier
                         Container(
                           decoration: BoxDecoration(
-                            color: isDark ? const Color(0xFF1E2412) : const Color(0xFFF9FAF6),
+                            color: isDark ? AdminTheme.navDark : const Color(0xFFF9FAF6),
                             borderRadius: BorderRadius.circular(16),
                             border: Border.all(
                               color: isDark ? Colors.white12 : Colors.black12,
@@ -581,7 +591,7 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
                                               }
                                             },
                                             style: TextStyle(
-                                              color: isDark ? kPrimary : Colors.green[800],
+                                              color: AdminTheme.accentText(isDark),
                                               fontWeight: FontWeight.bold,
                                               fontSize: 13,
                                             ),
@@ -610,7 +620,7 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
                                               focusedBorder: OutlineInputBorder(
                                                 borderRadius: BorderRadius.circular(8),
                                                 borderSide: const BorderSide(
-                                                  color: Colors.green,
+                                                  color: AdminTheme.primaryDeep,
                                                 ),
                                               ),
                                             ),

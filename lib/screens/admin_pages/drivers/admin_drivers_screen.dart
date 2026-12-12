@@ -5,11 +5,12 @@ import '../../../models/user_model.dart';
 import '../../../services/admin_service.dart';
 import '../../../services/fare_pricing_service.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
+import '../admin_theme.dart';
 import '../merchants/admin_merchant_management_screen.dart';
 
-const Color kPrimary = Color(0xFF68CD5C);
-const Color kBgDark = Color(0xFF1D2210);
-const Color kBgLight = Color(0xFFF7F8F5);
+const Color kPrimary = AdminTheme.primary;
+const Color kBgDark = AdminTheme.bgDark;
+const Color kBgLight = AdminTheme.bgLight;
 
 class AdminDriversScreen extends StatefulWidget {
   final int initialTab; // 0: Mahasiswa, 1: Driver Mahasiswa, 2: Driver Umum
@@ -331,7 +332,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                               Icon(
                                 isGeneralDriver ? Icons.credit_card_rounded : Icons.school_rounded,
                                 size: 18,
-                                color: kPrimary,
+                                color: AdminTheme.accentText(isDark),
                               ),
                               const SizedBox(width: 8),
                               Text(docTitle,
@@ -529,7 +530,11 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
             children: [
               Row(
                 children: [
-                  const Icon(Icons.price_change_rounded, color: kPrimary, size: 19),
+                  Icon(
+                    Icons.price_change_rounded,
+                    color: AdminTheme.accentText(isDark),
+                    size: 19,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -548,8 +553,8 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                 customFare != null && customFare > 0
                     ? 'Tarif Khusus Akun Aktif: ${FarePricingService.formatRupiah(customFare)} / 1 km'
                     : 'Mengikuti Tarif Standar Admin: ${FarePricingService.formatRupiah(activeRate)} / 1 km',
-                style: const TextStyle(
-                  color: Colors.green,
+                style: TextStyle(
+                  color: AdminTheme.accentText(isDark),
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
@@ -634,10 +639,10 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = isDark ? kBgDark : kBgLight;
-    final cardBg = isDark ? const Color(0xFF1A1F0C) : Colors.white;
-    final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-    final borderColor = isDark ? const Color(0xFF2A3518) : const Color(0xFFE2E8F0);
+    final bg = AdminTheme.bg(isDark);
+    final cardBg = AdminTheme.card(isDark);
+    final textColorPrimary = AdminTheme.textPrimary(isDark);
+    final borderColor = AdminTheme.border(isDark);
 
     return Scaffold(
       backgroundColor: bg,
@@ -709,7 +714,10 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                                 height: 18,
                                 child: CircularProgressIndicator(strokeWidth: 2),
                               )
-                            : Icon(Icons.cloud_upload_outlined, color: kPrimary),
+                            : Icon(
+                                Icons.cloud_upload_outlined,
+                                color: AdminTheme.accentText(isDark),
+                              ),
                       ),
                     ],
                   ),
@@ -751,7 +759,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                   margin: const EdgeInsets.symmetric(horizontal: 20),
                   padding: const EdgeInsets.all(4),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF141908) : const Color(0xFFE9ECEF),
+                    color: isDark ? AdminTheme.navDark : const Color(0xFFE9ECEF),
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: borderColor.withValues(alpha: 0.5)),
                   ),
@@ -1034,11 +1042,23 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                       ),
                       Row(
                         children: [
-                          Icon(Icons.badge_outlined, size: 14, color: kPrimary),
+                          Icon(
+                            Icons.badge_outlined,
+                            size: 14,
+                            color: AdminTheme.accentText(
+                              Theme.of(context).brightness == Brightness.dark,
+                            ),
+                          ),
                           const SizedBox(width: 4),
                           Text(
                             user.ktmStorage == 'firestore' ? 'KTM (Tersedia)' : 'Cek KTM',
-                            style: TextStyle(color: kPrimary, fontSize: 11, fontWeight: FontWeight.bold),
+                            style: TextStyle(
+                              color: AdminTheme.accentText(
+                                Theme.of(context).brightness == Brightness.dark,
+                              ),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ],
                       ),
