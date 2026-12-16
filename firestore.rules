@@ -13,19 +13,19 @@ service cloud.firestore {
     }
 
     // ── users/{uid} ──────────────────────────────────────────────────────────
-    // Read & write hanya jika request.auth.uid == uid.
-    // Admin (cek role di dokumen users/{auth.uid}) boleh read semua user.
+    // User boleh read/write datanya sendiri.
+    // Admin (cek role di dokumen users/{auth.uid}) boleh read/write semua user
+    // dan subkoleksinya (verifikasi dokumen, status izin narik, notifikasi).
     match /users/{uid} {
-      allow read: if request.auth != null
-                  && (request.auth.uid == uid
-                      || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
-      allow write: if request.auth != null
-                   && request.auth.uid == uid;
+      allow read, write: if request.auth != null
+                         && (request.auth.uid == uid
+                             || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
 
-      // Sub-collections (driver_profile, schedules, dll.)
+      // Sub-collections (driver_profile, schedules, documents, notifications, dll.)
       match /{subCol}/{docId} {
         allow read, write: if request.auth != null
-                           && request.auth.uid == uid;
+                           && (request.auth.uid == uid
+                               || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
       }
     }
 

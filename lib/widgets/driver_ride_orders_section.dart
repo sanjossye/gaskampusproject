@@ -18,6 +18,7 @@ const Color _kPrimaryDeep = Color(0xFF7EB50F);
 /// driver sedang berada di tab lain atau belum scroll ke bawah.
 class DriverIncomingOrderListener extends StatefulWidget {
   final bool isOnline;
+  final bool canTakeOrders;
   final String driverName;
   final String driverRole; // 'driver_kampus' | 'driver_umum'
   final String vehicleBrand;
@@ -29,6 +30,7 @@ class DriverIncomingOrderListener extends StatefulWidget {
   const DriverIncomingOrderListener({
     super.key,
     required this.isOnline,
+    this.canTakeOrders = true,
     required this.driverName,
     required this.driverRole,
     required this.vehicleBrand,
@@ -72,7 +74,16 @@ class _DriverIncomingOrderListenerState
   @override
   void didUpdateWidget(covariant DriverIncomingOrderListener oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isOnline && !oldWidget.isOnline) {
+    if ((!widget.canTakeOrders || !widget.isOnline) &&
+        _openDialogOrderId != null &&
+        _dialogCtx != null &&
+        _dialogCtx!.mounted) {
+      Navigator.of(_dialogCtx!).pop();
+      return;
+    }
+    if (widget.canTakeOrders &&
+        widget.isOnline &&
+        (!oldWidget.isOnline || !oldWidget.canTakeOrders)) {
       _evaluateIncomingOffers();
     }
   }
@@ -100,7 +111,7 @@ class _DriverIncomingOrderListenerState
       return;
     }
 
-    if (!widget.isOnline) return;
+    if (!widget.canTakeOrders || !widget.isOnline) return;
 
     // Jangan tampilkan popup baru jika driver sedang membawa order aktif
     final hasActiveTrip = _latestDocs.any((d) {
@@ -314,7 +325,7 @@ class _DriverIncomingOrderListenerState
                                           backgroundColor:
                                               const Color(0xFF1E293B),
                                           content: const Text(
-                                            'Order sudah diambil oleh driver lain.',
+                                            'Order tidak dapat diambil (sudah diambil driver lain atau akun belum disetujui Admin).',
                                           ),
                                         ),
                                       );
@@ -395,6 +406,9 @@ class _DriverIncomingOrderListenerState
 /// - Jika **Setuju**: Driver menjemput dulu (`onPickup` -> `arrived`), lalu mengantar ke tujuan (`onTrip` -> `completed`).
 class DriverRideOrdersSection extends StatefulWidget {
   final bool isOnline;
+  final bool canTakeOrders;
+  final String verificationStatus;
+  final String verificationNote;
   final String driverName;
   final String driverRole; // 'driver_kampus' | 'driver_umum'
   final String vehicleBrand;
@@ -404,6 +418,9 @@ class DriverRideOrdersSection extends StatefulWidget {
   const DriverRideOrdersSection({
     super.key,
     required this.isOnline,
+    this.canTakeOrders = true,
+    this.verificationStatus = 'approved',
+    this.verificationNote = '',
     required this.driverName,
     required this.driverRole,
     required this.vehicleBrand,
@@ -470,6 +487,76 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
         isDark ? const Color(0xFF334110) : const Color(0xFFE2E8F0);
     final tp = isDark ? Colors.white : const Color(0xFF0F172A);
     final ts = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+
+    if (!widget.canTakeOrders) {
+      final isRejected = widget.verificationStatus == 'rejected';
+      final accent = isRejected ? Colors.red : Colors.orange;
+      final noteText = widget.verificationNote.trim();
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(24, 10, 24, 8),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: accent.withValues(alpha: 0.45),
+              width: 1.4,
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  isRejected
+                      ? Icons.block_rounded
+                      : Icons.hourglass_top_rounded,
+                  color: accent,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isRejected
+                          ? 'Belum Bisa Mengambil Tumpangan'
+                          : 'Menunggu Persetujuan Admin',
+                      style: TextStyle(
+                        color: tp,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      isRejected
+                          ? 'Pendaftaran driver Anda belum disetujui Admin sehingga orderan antar belum dibuka.${noteText.isNotEmpty ? '\nCatatan Admin: $noteText' : ''}'
+                          : 'Orderan antar belum dapat diambil sebelum Admin memeriksa berkas dan mengubah status akun Anda menjadi Bisa Narik.${noteText.isNotEmpty ? '\nCatatan Admin: $noteText' : ''}',
+                      style: TextStyle(
+                        color: ts,
+                        fontSize: 12,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _dispatch.streamRideOrders(),
@@ -716,7 +803,7 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
                                   ),
                                   backgroundColor: const Color(0xFF1E293B),
                                   content: const Text(
-                                    'Order sudah diambil oleh driver lain.',
+                                    'Order tidak dapat diambil (sudah diambil driver lain atau akun belum disetujui Admin).',
                                   ),
                                 ),
                               );

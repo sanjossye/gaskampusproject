@@ -7,6 +7,7 @@ import '../../../services/fare_pricing_service.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import '../admin_theme.dart';
 import '../merchants/admin_merchant_management_screen.dart';
+import '../verification/driver_verification_screen.dart';
 
 const Color kPrimary = AdminTheme.primary;
 const Color kBgDark = AdminTheme.bgDark;
@@ -289,9 +290,31 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                             user.isActive ? 'Aktif' : 'Di-Suspend',
                             user.isActive ? Colors.green : Colors.red,
                           ),
+                          if (user.isDriver) ...[
+                            const SizedBox(height: 8),
+                            _buildDetailRow(
+                              Icons.verified_user_outlined,
+                              'Izin Narik',
+                              user.canTakeOrders
+                                  ? 'Bisa Narik (Disetujui Admin)'
+                                  : (user.isDriverRejected
+                                      ? 'Ditolak (Tidak Bisa Narik)'
+                                      : 'Menunggu Persetujuan Admin'),
+                              user.canTakeOrders
+                                  ? Colors.green
+                                  : (user.isDriverRejected
+                                      ? Colors.red
+                                      : Colors.orange),
+                            ),
+                          ],
                         ],
                       ),
                     ),
+
+                    if (user.isDriver) ...[
+                      const SizedBox(height: 16),
+                      _buildDriverApprovalQuickCard(user, ctx, isDark, textPrimary),
+                    ],
 
                     const SizedBox(height: 20),
 
@@ -573,6 +596,174 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
     );
   }
 
+  Widget _buildDriverApprovalQuickCard(
+    UserModel user,
+    BuildContext modalCtx,
+    bool isDark,
+    Color textPrimary,
+  ) {
+    final canDrive = user.canTakeOrders;
+    final statusLabel = canDrive
+        ? 'Sudah Bisa Narik (Disetujui)'
+        : (user.isDriverRejected
+            ? 'Pendaftaran Ditolak (Tidak Bisa Narik)'
+            : 'Menunggu Persetujuan (Belum Bisa Narik)');
+    final accentColor = canDrive
+        ? Colors.green
+        : (user.isDriverRejected ? Colors.red : Colors.orange);
+
+    Future<void> applyStatus(String newStatus) async {
+      Navigator.pop(modalCtx);
+      try {
+        await _adminService.updateDriverApprovalStatus(
+          uid: user.uid,
+          status: newStatus,
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              newStatus == 'approved'
+                  ? '${user.name} disetujui dan sekarang BISA NARIK!'
+                  : (newStatus == 'rejected'
+                      ? 'Pendaftaran ${user.name} ditolak.'
+                      : 'Izin narik ${user.name} diubah ke Menunggu Persetujuan.'),
+            ),
+            backgroundColor: newStatus == 'approved'
+                ? AdminTheme.primaryDeep
+                : (newStatus == 'rejected' ? Colors.red : Colors.orange.shade800),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Gagal mengubah status izin narik: $e'),
+              backgroundColor: Colors.red,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      }
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: accentColor.withValues(alpha: isDark ? 0.14 : 0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accentColor.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                canDrive
+                    ? Icons.verified_rounded
+                    : (user.isDriverRejected
+                        ? Icons.cancel_rounded
+                        : Icons.hourglass_top_rounded),
+                color: accentColor,
+                size: 19,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    color: textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              if (!canDrive) ...[
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: () => applyStatus('approved'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kPrimary,
+                      foregroundColor: AdminTheme.onPrimary,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.check_circle_rounded, size: 16),
+                    label: const Text(
+                      'Setujui (Bisa Narik)',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+                if (!user.isDriverRejected) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: () => applyStatus('rejected'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.red,
+                      side: const BorderSide(color: Colors.red),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: const Text(
+                      'Tolak',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ] else ...[
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => applyStatus('pending'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.orange.shade800,
+                      side: BorderSide(
+                        color: Colors.orange.withValues(alpha: 0.7),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.pause_circle_outline, size: 16),
+                    label: const Text(
+                      'Cabut Izin Narik (Menunggu)',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildDetailRow(IconData icon, String label, String value, Color valueColor) {
     return Row(
       children: [
@@ -789,6 +980,21 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                               overflow: TextOverflow.ellipsis,
                             ),
                           ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Verifikasi & Izin Narik Driver',
+                        onPressed: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const DriverVerificationScreen(),
+                            ),
+                          );
+                        },
+                        icon: Icon(
+                          Icons.how_to_reg_rounded,
+                          color: AdminTheme.accentText(isDark),
                         ),
                       ),
                       IconButton(
@@ -1105,12 +1311,43 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                     if (isDriver) ...[
                       Row(
                         children: [
-                          const Icon(Icons.star_rounded, color: Colors.amber, size: 16),
-                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: user.canTakeOrders
+                                  ? Colors.green.withValues(alpha: 0.14)
+                                  : (user.isDriverRejected
+                                      ? Colors.red.withValues(alpha: 0.14)
+                                      : Colors.orange.withValues(alpha: 0.16)),
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Text(
+                              user.canTakeOrders
+                                  ? 'Bisa Narik'
+                                  : (user.isDriverRejected
+                                      ? 'Ditolak'
+                                      : 'Menunggu Admin'),
+                              style: TextStyle(
+                                color: user.canTakeOrders
+                                    ? Colors.green.shade700
+                                    : (user.isDriverRejected
+                                        ? Colors.red.shade700
+                                        : Colors.orange.shade800),
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          const Icon(Icons.star_rounded, color: Colors.amber, size: 15),
+                          const SizedBox(width: 3),
                           Text('${user.rating}',
                               style: TextStyle(
                                   color: textColorPrimary, fontWeight: FontWeight.bold, fontSize: 12)),
-                          Text(' (${user.totalTrips} Trip)',
+                          Text(' (${user.totalTrips})',
                               style: const TextStyle(color: Colors.grey, fontSize: 11)),
                         ],
                       ),

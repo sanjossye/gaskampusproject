@@ -12,6 +12,9 @@ class UserModel {
   final String? facultas;
   final String? jurusan; // Nullable. Wajib jika fakultas = Teknik (zona B vs D).
   final bool isVerified;
+  final String verificationStatus; // 'pending', 'approved', 'rejected'
+  final String? verificationNote;
+  final DateTime? verifiedAt;
   final bool isActive;
   final double rating;
   final int totalTrips;
@@ -39,6 +42,9 @@ class UserModel {
     this.facultas,
     this.jurusan,
     this.isVerified = false,
+    this.verificationStatus = 'pending',
+    this.verificationNote,
+    this.verifiedAt,
     this.isActive = true,
     this.rating = 0.0,
     this.totalTrips = 0,
@@ -60,6 +66,10 @@ class UserModel {
     final parsedYear = rawYear is num
         ? rawYear.toInt()
         : int.tryParse(rawYear?.toString() ?? '');
+    final role = (data['role'] ?? 'mahasiswa').toString();
+    final isVerified = data['isVerified'] == true;
+    final resolvedStatus = resolveVerificationStatus(data);
+    final rawNote = (data['verificationNote'] ?? '').toString().trim();
     return UserModel(
       uid: docId,
       name: data['name'] ?? '',
@@ -68,10 +78,15 @@ class UserModel {
       nim: data['nim'],
       phone: data['phone'],
       photoUrl: data['photoUrl'],
-      role: data['role'] ?? 'mahasiswa',
+      role: role,
       facultas: data['facultas'],
       jurusan: data['jurusan'],
-      isVerified: data['isVerified'] ?? false,
+      isVerified: isVerified,
+      verificationStatus: resolvedStatus,
+      verificationNote: rawNote.isEmpty ? null : rawNote,
+      verifiedAt: data['verifiedAt'] is DateTime
+          ? data['verifiedAt'] as DateTime
+          : DateTime.tryParse(data['verifiedAt']?.toString() ?? ''),
       isActive: data['isActive'] ?? true,
       rating: (data['rating'] ?? 0).toDouble(),
       totalTrips: data['totalTrips'] ?? 0,
@@ -105,6 +120,9 @@ class UserModel {
       'facultas': facultas,
       'jurusan': jurusan,
       'isVerified': isVerified,
+      'verificationStatus': verificationStatus,
+      if (verificationNote != null) 'verificationNote': verificationNote,
+      if (verifiedAt != null) 'verifiedAt': verifiedAt!.toIso8601String(),
       'isActive': isActive,
       'rating': rating,
       'totalTrips': totalTrips,
@@ -134,6 +152,9 @@ class UserModel {
     String? facultas,
     String? jurusan,
     bool? isVerified,
+    String? verificationStatus,
+    String? verificationNote,
+    DateTime? verifiedAt,
     bool? isActive,
     double? rating,
     int? totalTrips,
@@ -157,6 +178,9 @@ class UserModel {
       facultas: facultas ?? this.facultas,
       jurusan: jurusan ?? this.jurusan,
       isVerified: isVerified ?? this.isVerified,
+      verificationStatus: verificationStatus ?? this.verificationStatus,
+      verificationNote: verificationNote ?? this.verificationNote,
+      verifiedAt: verifiedAt ?? this.verifiedAt,
       isActive: isActive ?? this.isActive,
       rating: rating ?? this.rating,
       totalTrips: totalTrips ?? this.totalTrips,
@@ -174,8 +198,45 @@ class UserModel {
     );
   }
 
+  /// Menentukan status persetujuan driver secara aman & kompatibel dengan data lama.
+  /// Mengembalikan salah satu dari: `'pending'`, `'approved'`, atau `'rejected'`.
+  static String resolveVerificationStatus(Map<String, dynamic> data) {
+    final role = (data['role'] ?? '').toString();
+    final isDriverRole = role == 'driver_kampus' || role == 'driver_umum';
+    final isVerified = data['isVerified'] == true;
+    final raw = (data['verificationStatus'] ?? '').toString().trim().toLowerCase();
+
+    if (raw == 'approved' || raw == 'pending' || raw == 'rejected') {
+      if (isDriverRole && raw == 'approved' && !isVerified) {
+        return 'pending';
+      }
+      return raw;
+    }
+    if (!isDriverRole) return 'approved';
+    return isVerified ? 'approved' : 'pending';
+  }
+
+  /// Apakah driver sudah disetujui admin & aktif sehingga boleh narik / mengambil tumpangan.
+  static bool canDriverTakeOrders(Map<String, dynamic> data) {
+    final isActive = data['isActive'] != false;
+    final isVerified = data['isVerified'] == true;
+    final status = resolveVerificationStatus(data);
+    return isActive && isVerified && status == 'approved';
+  }
+
   /// Cek apakah user adalah driver (kampus atau umum)
   bool get isDriver => role == 'driver_kampus' || role == 'driver_umum';
+
+  /// Apakah driver sudah disetujui admin & boleh narik / mengambil tumpangan
+  bool get canTakeOrders =>
+      !isDriver || (isActive && isVerified && verificationStatus == 'approved');
+
+  /// Apakah driver masih menunggu persetujuan admin
+  bool get isDriverPendingApproval =>
+      isDriver && !isVerified && verificationStatus != 'rejected';
+
+  /// Apakah pendaftaran driver ditolak admin
+  bool get isDriverRejected => isDriver && verificationStatus == 'rejected';
 
   /// Cek apakah user adalah admin
   bool get isAdmin => role == 'admin';

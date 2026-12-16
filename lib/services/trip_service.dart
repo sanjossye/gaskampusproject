@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../models/user_model.dart';
 import 'notification_service.dart';
 import 'wallet_service.dart';
 
@@ -45,6 +46,16 @@ class TripService {
     required String driverId,
     int matchTier = 3,
   }) async {
+    final driverSnap = await _db.collection('users').doc(driverId).get();
+    if (driverSnap.exists) {
+      final driverData = driverSnap.data() ?? {};
+      if (!UserModel.canDriverTakeOrders(driverData)) {
+        throw Exception(
+          'Akun driver Anda belum disetujui Admin sehingga belum bisa mengambil tumpangan.',
+        );
+      }
+    }
+
     final now = DateTime.now().toIso8601String();
     final batch = _db.batch();
 

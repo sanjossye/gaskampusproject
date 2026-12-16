@@ -307,6 +307,23 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               ),
               const SizedBox(height: 12),
               _buildQuickActionItem(
+                icon: Icons.how_to_reg_rounded,
+                color: AdminTheme.accentText(isDark),
+                title: 'Verifikasi & Izin Narik Driver',
+                sub: 'Periksa berkas pendaftar & ubah status menjadi Bisa Narik',
+                textPrimary: textPrimary,
+                textSec: textSec,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const DriverVerificationScreen(),
+                    ),
+                  );
+                },
+              ),
+              _buildQuickActionItem(
                 icon: Icons.campaign_rounded,
                 color: const Color(0xFF3B82F6),
                 title: 'Kirim Pengumuman Kampus',
@@ -847,15 +864,121 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                     final mhsCount = stats['totalMahasiswa'] ?? 0;
                     final driverMhsCount = stats['driverMahasiswa'] ?? 0;
                     final driverUmumCount = stats['driverUmum'] ?? 0;
+                    final pendingDriverMhs = stats['pendingDriverMahasiswa'] ?? 0;
+                    final pendingDriverUmum = stats['pendingDriverUmum'] ?? 0;
                     final pendingVerification = stats['pendingVerification'] ?? 0;
 
-                    final mhsDisplay = mhsCount > 0 ? '$mhsCount' : '12';
-                    final driverMhsDisplay = driverMhsCount > 0 ? '$driverMhsCount' : '3';
-                    final driverUmumDisplay = driverUmumCount > 0 ? '$driverUmumCount' : '2';
+                    final mhsDisplay = '$mhsCount';
+                    final driverMhsDisplay = '$driverMhsCount';
+                    final driverUmumDisplay = '$driverUmumCount';
 
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        // Banner Cepat Verifikasi & Izin Narik Driver
+                        InkWell(
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => DriverVerificationScreen(
+                                  initialFilter: pendingVerification > 0
+                                      ? 'pending'
+                                      : 'all',
+                                ),
+                              ),
+                            );
+                          },
+                          borderRadius: BorderRadius.circular(18),
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 14),
+                            padding: const EdgeInsets.all(15),
+                            decoration: BoxDecoration(
+                              color: pendingVerification > 0
+                                  ? Colors.orange.withValues(
+                                      alpha: isDark ? 0.16 : 0.11,
+                                    )
+                                  : AdminTheme.card(isDark),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: pendingVerification > 0
+                                    ? Colors.orange.withValues(alpha: 0.55)
+                                    : AdminTheme.border(isDark),
+                                width: pendingVerification > 0 ? 1.4 : 1,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 42,
+                                  height: 42,
+                                  decoration: BoxDecoration(
+                                    color: pendingVerification > 0
+                                        ? Colors.orange.withValues(alpha: 0.2)
+                                        : AdminTheme.heroDark,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(
+                                    Icons.how_to_reg_rounded,
+                                    color: pendingVerification > 0
+                                        ? Colors.orange.shade800
+                                        : AdminTheme.primary,
+                                    size: 22,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        pendingVerification > 0
+                                            ? '$pendingVerification Driver Menunggu Persetujuan'
+                                            : 'Verifikasi & Izin Narik Driver',
+                                        style: _body(
+                                          textColorPrimary,
+                                          13.5,
+                                          FontWeight.bold,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        pendingVerification > 0
+                                            ? 'Mhs: $pendingDriverMhs · Umum: $pendingDriverUmum — Ketuk untuk periksa & aktifkan izin narik'
+                                            : 'Periksa berkas pendaftar & atur status bisa narik driver',
+                                        style: _body(
+                                          textColorSecondary,
+                                          11,
+                                          FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AdminTheme.primary,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: const Text(
+                                    'Periksa',
+                                    style: TextStyle(
+                                      color: AdminTheme.onPrimary,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+
                         GridView.count(
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
@@ -1077,9 +1200,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
 
                         _buildActionItem(
                           title: 'Verifikasi Driver Mahasiswa',
-                          sub: pendingVerification > 0
-                              ? '$pendingVerification Pendaftar baru butuh review'
-                              : 'Tidak ada antrean baru',
+                          sub: pendingDriverMhs > 0
+                              ? '$pendingDriverMhs Pendaftar belum bisa narik (menunggu review)'
+                              : 'Semua driver mahasiswa sudah diperiksa',
                           icon: Icons.how_to_reg_rounded,
                           iconBg: AdminTheme.heroDark,
                           iconColor: AdminTheme.primary,
@@ -1087,13 +1210,22 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           onProcess: () {
                             Navigator.push(
                               context,
-                              MaterialPageRoute(builder: (_) => const DriverVerificationScreen(initialTab: 0)),
+                              MaterialPageRoute(
+                                builder: (_) => DriverVerificationScreen(
+                                  initialTab: 0,
+                                  initialFilter: pendingDriverMhs > 0
+                                      ? 'pending'
+                                      : 'all',
+                                ),
+                              ),
                             );
                           },
                         ),
                         _buildActionItem(
                           title: 'Verifikasi Driver Umum',
-                          sub: 'Pendaftar mitra pengemudi umum',
+                          sub: pendingDriverUmum > 0
+                              ? '$pendingDriverUmum Pendaftar belum bisa narik (menunggu review)'
+                              : 'Semua driver umum sudah diperiksa',
                           icon: Icons.badge_outlined,
                           iconBg: const Color(0xFFF59E0B).withValues(alpha: 0.15),
                           iconColor: const Color(0xFFF59E0B),
@@ -1101,7 +1233,14 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           onProcess: () {
                             Navigator.push(
                               context,
-                              MaterialPageRoute(builder: (_) => const DriverVerificationScreen(initialTab: 1)),
+                              MaterialPageRoute(
+                                builder: (_) => DriverVerificationScreen(
+                                  initialTab: 1,
+                                  initialFilter: pendingDriverUmum > 0
+                                      ? 'pending'
+                                      : 'all',
+                                ),
+                              ),
                             );
                           },
                         ),

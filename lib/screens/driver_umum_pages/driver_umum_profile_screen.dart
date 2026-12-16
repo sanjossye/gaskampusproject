@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../models/user_model.dart';
 import '../../services/document_service.dart';
 import '../wallet_screen.dart';
 import '../notifications_screen.dart';
@@ -30,7 +31,9 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
   double _rating = 0.0;
   int _totalTrips = 0;
   int _walletBalance = 0;
-  bool _isVerified = true;
+  bool _isVerified = false;
+  bool _canTakeOrders = false;
+  String _verificationStatus = 'pending';
 
   @override
   void initState() {
@@ -41,13 +44,16 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
   void _listenToProfileData() {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
-      _ensureKtpDocumentExists(user.uid);
-
       // Listen users/{uid}
       FirebaseFirestore.instance.collection('users').doc(user.uid).snapshots().listen((doc) {
         if (doc.exists && mounted) {
           final data = doc.data() ?? {};
           final profile = (data['driverProfile'] as Map<String, dynamic>?) ?? {};
+          if ((data['nik'] ?? '').toString() == '1271012345670001' &&
+              (data['ktpUrl'] ?? '').toString().isEmpty &&
+              (data['ktpStorage'] ?? '').toString().isEmpty) {
+            _ensureKtpDocumentExists(user.uid);
+          }
           setState(() {
             _name = data['name'] ?? _name;
             _phone = data['phone'] ?? _phone;
@@ -61,7 +67,9 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
             }
             _rating = (data['rating'] as num?)?.toDouble() ?? (profile['rating'] as num?)?.toDouble() ?? _rating;
             _totalTrips = (data['totalTrips'] as num?)?.toInt() ?? (profile['totalTrips'] as num?)?.toInt() ?? _totalTrips;
-            _isVerified = data['isVerified'] ?? true;
+            _isVerified = data['isVerified'] == true;
+            _verificationStatus = UserModel.resolveVerificationStatus(data);
+            _canTakeOrders = UserModel.canDriverTakeOrders(data);
           });
         }
       });
@@ -213,20 +221,28 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: kPrimary,
+                                    color: _canTakeOrders
+                                        ? kPrimary
+                                        : (_verificationStatus == 'rejected'
+                                            ? Colors.red
+                                            : Colors.orange),
                                     borderRadius: BorderRadius.circular(12),
                                     border: Border.all(
                                       color: isDark ? const Color(0xFF1D2210) : Colors.white,
                                       width: 2,
                                     ),
                                   ),
-                                  child: const Text(
-                                    'ACTIVE',
+                                  child: Text(
+                                    _canTakeOrders
+                                        ? 'BISA NARIK'
+                                        : (_verificationStatus == 'rejected'
+                                            ? 'DITOLAK'
+                                            : 'MENUNGGU'),
                                     style: TextStyle(
-                                      color: Colors.black,
-                                      fontSize: 10,
+                                      color: _canTakeOrders ? Colors.black : Colors.white,
+                                      fontSize: 9.5,
                                       fontWeight: FontWeight.bold,
-                                      letterSpacing: 1,
+                                      letterSpacing: 0.7,
                                     ),
                                   ),
                                 ),

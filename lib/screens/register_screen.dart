@@ -13,6 +13,8 @@ import '../services/map_route_service.dart';
 import '../services/merchant_service.dart';
 import '../services/notification_service.dart';
 import '../services/zone_service.dart';
+import 'driver_pages/home/driver_home_screen.dart';
+import 'driver_umum_pages/driver_umum_home_screen.dart';
 import 'main_pages/jadwal_kuliah_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
@@ -661,7 +663,45 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             ],
                           ],
 
-                          const SizedBox(height: 40),
+                          if (_isDriverRole) ...[
+                            const SizedBox(height: 24),
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: Colors.orange.withValues(
+                                  alpha: isDark ? 0.14 : 0.1,
+                                ),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: Colors.orange.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Icon(
+                                    Icons.hourglass_top_rounded,
+                                    color: Colors.orange,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Setelah mendaftar, akun driver langsung bisa masuk ke dashboard namun berstatus Menunggu Persetujuan Admin. Anda baru bisa narik dan mengambil tumpangan setelah berkas diperiksa & disetujui Admin.',
+                                      style: TextStyle(
+                                        color: textPrimary,
+                                        fontSize: 12,
+                                        height: 1.45,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+
+                          const SizedBox(height: 32),
 
                           // Submit Button
                           _buildSubmitButton(textPrimary),
@@ -1024,16 +1064,33 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
       await NotificationService.addNotification(
         uid: user.uid,
-        title: 'Pendaftaran Akun Berhasil',
+        title: _isDriverRole
+            ? 'Pendaftaran Driver Menunggu Persetujuan'
+            : 'Pendaftaran Akun Berhasil',
         body: _isDriverRole
-            ? 'Selamat datang di GasKampus! Data kendaraan ${_vehicleBrandController.text.trim()} (${_vehiclePlateController.text.trim().toUpperCase()}) sudah tersimpan.'
+            ? 'Akun driver Anda sudah aktif dan bisa masuk ke dashboard, tetapi masih menunggu persetujuan Admin sebelum bisa narik & mengambil tumpangan. Data motor ${_vehicleBrandController.text.trim()} (${_vehiclePlateController.text.trim().toUpperCase()}) sudah dikirim ke Admin.'
             : 'Selamat datang di GasKampus! Akun Anda siap digunakan.',
         type: 'system',
       );
 
       if (!mounted) return;
-      _showSnack('Pendaftaran berhasil! Silakan masuk.', Colors.green);
-      Navigator.pop(context, true);
+      if (_isDriverRole) {
+        _showSnack(
+          'Pendaftaran berhasil! Akun masuk dalam status Menunggu Persetujuan Admin (belum bisa narik).',
+          Colors.orange.shade800,
+        );
+        final Widget driverHome = _isDriverMahasiswa
+            ? const DriverHomeScreen()
+            : const DriverUmumHomeScreen();
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => driverHome),
+          (route) => false,
+        );
+      } else {
+        _showSnack('Pendaftaran berhasil! Silakan masuk.', Colors.green);
+        Navigator.pop(context, true);
+      }
     } catch (e) {
       _showSnack(AuthService.readableError(e), Colors.red);
     } finally {

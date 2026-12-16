@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../models/user_model.dart';
+import 'notification_service.dart';
 
 /// Service untuk menangani query Firebase Firestore khusus modul Admin
 class AdminService {
@@ -79,21 +80,26 @@ class AdminService {
       int driverMahasiswa = 0;
       int driverUmum = 0;
       int totalMerchants = 0;
-      int pendingVerification = 0;
+      int pendingDriverMahasiswa = 0;
+      int pendingDriverUmum = 0;
+      int approvedDrivers = 0;
 
       for (var doc in snapshot.docs) {
         final data = doc.data();
-        final role = data['role'] ?? 'mahasiswa';
-        final isVerified = data['isVerified'] ?? false;
+        final role = (data['role'] ?? 'mahasiswa').toString();
 
         if (role == 'mahasiswa') {
           totalMahasiswa++;
         } else if (role == 'driver_kampus') {
           driverMahasiswa++;
-          if (!isVerified) pendingVerification++;
+          final st = UserModel.resolveVerificationStatus(data);
+          if (st == 'pending') pendingDriverMahasiswa++;
+          if (UserModel.canDriverTakeOrders(data)) approvedDrivers++;
         } else if (role == 'driver_umum') {
           driverUmum++;
-          if (!isVerified) pendingVerification++;
+          final st = UserModel.resolveVerificationStatus(data);
+          if (st == 'pending') pendingDriverUmum++;
+          if (UserModel.canDriverTakeOrders(data)) approvedDrivers++;
         } else if (role == 'merchant') {
           totalMerchants++;
         }
@@ -104,7 +110,10 @@ class AdminService {
         'driverMahasiswa': driverMahasiswa,
         'driverUmum': driverUmum,
         'totalMerchants': totalMerchants,
-        'pendingVerification': pendingVerification,
+        'pendingDriverMahasiswa': pendingDriverMahasiswa,
+        'pendingDriverUmum': pendingDriverUmum,
+        'pendingVerification': pendingDriverMahasiswa + pendingDriverUmum,
+        'approvedDrivers': approvedDrivers,
       };
     });
   }
@@ -263,12 +272,90 @@ class AdminService {
     });
   }
 
-  /// Update status verifikasi driver (Approve / Reject)
+  /// Update status izin narik / verifikasi driver secara menyeluruh:
+  /// - `'approved'`: disetujui Admin, driver boleh online & mengambil tumpangan.
+  /// - `'pending'`: menunggu persetujuan Admin, driver bisa login tapi belum bisa narik.
+  /// - `'rejected'`: ditolak Admin, driver tidak bisa narik.
+  /// Otomatis mematikan status online driver jika izin narik dicabut/ditolak,
+  /// serta mengirim notifikasi realtime ke `users/{uid}/notifications`.
+  Future<void> updateDriverApprovalStatus({
+    required String uid,
+    required String status,
+    String? note,
+    String? adminName,
+  }) async {
+    final normalized = (status == 'approved' || status == 'rejected')
+        ? status
+        : 'pending';
+    final bool canDrive = normalized == 'approved';
+    final now = DateTime.now().toIso8601String();
+    final trimmedNote = (note ?? '').trim();
+
+    final updateData = <String, dynamic>{
+      'isVerified': canDrive,
+      'verificationStatus': normalized,
+      'verificationNote': trimmedNote,
+      'verifiedAt': now,
+      if (adminName != null && adminName.trim().isNotEmpty)
+        'verifiedBy': adminName.trim(),
+      'updatedAt': now,
+    };
+
+    if (!canDrive) {
+      updateData['isOnline'] = false;
+      updateData['driverProfile'] = {
+        'isOnline': false,
+        'status': 'offline',
+      };
+    }
+
+    final batch = _firestore.batch();
+    batch.set(_usersCol.doc(uid), updateData, SetOptions(merge: true));
+    if (!canDrive) {
+      batch.set(
+        _usersCol.doc(uid).collection('driver_profile').doc('default'),
+        {
+          'isOnline': false,
+          'status': 'offline',
+        },
+        SetOptions(merge: true),
+      );
+    }
+    await batch.commit();
+
+    final String notifTitle;
+    final String notifBody;
+    if (normalized == 'approved') {
+      notifTitle = 'Akun Driver Disetujui Admin';
+      notifBody = trimmedNote.isNotEmpty
+          ? 'Selamat! Akun driver Anda telah disetujui dan kini sudah bisa narik serta mengambil tumpangan. Catatan: $trimmedNote'
+          : 'Selamat! Akun driver Anda telah disetujui Admin. Anda sekarang bisa mengaktifkan Mode Siap Narik dan mengambil tumpangan.';
+    } else if (normalized == 'rejected') {
+      notifTitle = 'Pendaftaran Driver Belum Disetujui';
+      notifBody = trimmedNote.isNotEmpty
+          ? 'Status akun driver Anda ditolak Admin sehingga belum bisa narik. Alasan: $trimmedNote'
+          : 'Status akun driver Anda belum disetujui Admin sehingga belum bisa mengambil tumpangan.';
+    } else {
+      notifTitle = 'Izin Narik Menunggu Persetujuan';
+      notifBody = trimmedNote.isNotEmpty
+          ? 'Status driver Anda dikembalikan ke Menunggu Persetujuan Admin (belum bisa narik). Catatan: $trimmedNote'
+          : 'Status driver Anda dikembalikan ke Menunggu Persetujuan Admin. Anda sementara belum dapat mengambil tumpangan.';
+    }
+
+    await NotificationService.addNotification(
+      uid: uid,
+      title: notifTitle,
+      body: notifBody,
+      type: 'system',
+    );
+  }
+
+  /// Update status verifikasi driver (Approve / Pending) — wrapper kompatibel.
   Future<void> updateDriverVerification(String uid, bool isVerified) async {
-    await _usersCol.doc(uid).update({
-      'isVerified': isVerified,
-      'updatedAt': DateTime.now().toIso8601String(),
-    });
+    await updateDriverApprovalStatus(
+      uid: uid,
+      status: isVerified ? 'approved' : 'pending',
+    );
   }
 
   /// Menambahkan user/driver baru secara langsung ke Firestore

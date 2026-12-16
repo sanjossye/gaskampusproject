@@ -137,6 +137,8 @@ class AuthService {
         ? vehicleBrand.trim()
         : null;
 
+    final isAutoVerified =
+        role == 'mahasiswa' || role == 'admin' || role == 'merchant';
     final user = UserModel(
       uid: cred.user!.uid,
       name: name,
@@ -151,8 +153,8 @@ class AuthService {
       vehiclePlate: cleanPlate,
       vehicleBrand: cleanBrand,
       vehicleYear: vehicleYear,
-      isVerified:
-          role == 'mahasiswa' || role == 'admin' || role == 'merchant',
+      isVerified: isAutoVerified,
+      verificationStatus: isAutoVerified ? 'approved' : 'pending',
       createdAt: now,
       updatedAt: now,
     );
@@ -161,6 +163,7 @@ class AuthService {
     final batch = _db.batch();
     final userData = user.toMap();
     if (role == 'driver_kampus' || role == 'driver_umum') {
+      userData['isOnline'] = false;
       userData['driverProfile'] = {
         'vehicleType': 'motor',
         'vehiclePlate': cleanPlate ?? '',

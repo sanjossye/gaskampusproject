@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:latlong2/latlong.dart';
+import '../models/user_model.dart';
 import 'map_route_service.dart';
 import 'notification_service.dart';
 
@@ -89,6 +90,7 @@ class RideDispatchService {
   /// ke Firestore `users/{uid}` agar sistem dispatch mendeteksi driver aktif real-time.
   Future<void> syncDriverPresence({
     required bool isOnline,
+    bool canTakeOrders = true,
     LatLng? position,
     required String role,
     String? name,
@@ -97,9 +99,10 @@ class RideDispatchService {
   }) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
+    final effectiveOnline = isOnline && canTakeOrders;
     final now = DateTime.now().toIso8601String();
     final payload = <String, dynamic>{
-      'isOnline': isOnline,
+      'isOnline': effectiveOnline,
       'role': role,
       'lastSeenAt': now,
       'updatedAt': now,
@@ -148,11 +151,9 @@ class RideDispatchService {
         final role = (data['role'] ?? '').toString();
         if (role != 'driver_kampus' && role != 'driver_umum') continue;
 
-        // Hanya pilih driver yang benar-benar aktif membuka aplikasi sekarang
+        // Hanya pilih driver yang aktif, sudah disetujui Admin, dan heartbeat segar
         if (!isDriverPresenceFresh(data)) continue;
-
-        final isActive = data['isActive'] != false;
-        if (!isActive) continue;
+        if (!UserModel.canDriverTakeOrders(data)) continue;
 
         final activeOrderId = (data['activeOrderId'] ?? '').toString().trim();
         if (activeOrderId.isNotEmpty && activeOrderId != orderId) continue;
@@ -315,6 +316,14 @@ class RideDispatchService {
     final driverRef = _db.collection('users').doc(driverId);
 
     final accepted = await _db.runTransaction<bool>((tx) async {
+      final driverSnap = await tx.get(driverRef);
+      if (driverSnap.exists) {
+        final driverData = driverSnap.data() ?? {};
+        if (!UserModel.canDriverTakeOrders(driverData)) {
+          return false;
+        }
+      }
+
       final snap = await tx.get(orderRef);
       if (!snap.exists) return false;
       final data = snap.data() ?? {};

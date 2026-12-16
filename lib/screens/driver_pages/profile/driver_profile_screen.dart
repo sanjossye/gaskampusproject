@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../../../models/user_model.dart';
 import '../../../services/zone_service.dart';
 import '../../login_screen.dart';
 import '../../notifications_screen.dart';
@@ -188,6 +189,15 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
             final totalTrips = (data['totalTrips'] as num?)?.toInt() ?? 0;
             final rating = (data['rating'] as num?)?.toDouble() ?? 0.0;
             final isVerified = data['isVerified'] == true;
+            final approvalStatus = UserModel.resolveVerificationStatus(data);
+            final canTakeOrders = UserModel.canDriverTakeOrders(data);
+            final badgeColor = canTakeOrders
+                ? kPrimary
+                : (approvalStatus == 'rejected' ? Colors.red : Colors.orange);
+            final badgeTextColor = canTakeOrders ? Colors.black : Colors.white;
+            final badgeLabel = canTakeOrders
+                ? 'BISA NARIK'
+                : (approvalStatus == 'rejected' ? 'DITOLAK' : 'MENUNGGU');
             final createdAt = DateTime.tryParse(data['createdAt']?.toString() ?? '');
             final memberLabel = createdAt != null
                 ? '${_shortMonth(createdAt.month)} ${createdAt.year}'
@@ -275,7 +285,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 8, vertical: 2),
                                       decoration: BoxDecoration(
-                                        color: kPrimary,
+                                        color: badgeColor,
                                         borderRadius: BorderRadius.circular(12),
                                         border: Border.all(
                                           color: isDark
@@ -284,13 +294,13 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                                           width: 2,
                                         ),
                                       ),
-                                      child: const Text(
-                                        'ACTIVE',
+                                      child: Text(
+                                        badgeLabel,
                                         style: TextStyle(
-                                          color: Colors.black,
-                                          fontSize: 10,
+                                          color: badgeTextColor,
+                                          fontSize: 9.5,
                                           fontWeight: FontWeight.bold,
-                                          letterSpacing: 1,
+                                          letterSpacing: 0.7,
                                         ),
                                       ),
                                     ),

@@ -11,6 +11,7 @@ import 'jadwal/driver_umum_jadwal_screen.dart';
 import 'driver_umum_profile_screen.dart';
 import '../notifications_screen.dart';
 import '../wallet_screen.dart';
+import '../../models/user_model.dart';
 import '../../services/trip_service.dart';
 import '../../services/document_service.dart';
 import '../../services/driver_shift_service.dart';
@@ -36,7 +37,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   final DocumentService _docService = DocumentService();
   final RideDispatchService _dispatch = RideDispatchService();
 
-  bool _isWorking = true;
+  bool _isWorking = false;
   int _navIndex = 0;
   bool _isLeaderboardExpanded = false;
 
@@ -50,6 +51,14 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   int _todayEarnings = 0;
   int _walletBalance = 0;
   bool _isActive = true;
+  bool _isVerified = false;
+  String _verificationStatus = 'pending';
+  String _verificationNote = '';
+  bool _profileLoaded = false;
+
+  bool get _canTakeOrders =>
+      _isActive && _isVerified && _verificationStatus == 'approved';
+  bool get _effectiveOnline => _canTakeOrders && _isWorking;
 
   // Stream subscription
   StreamSubscription? _userSub;
@@ -88,7 +97,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
       const Duration(minutes: 1),
       (_) {
         final uid = FirebaseAuth.instance.currentUser?.uid;
-        if (uid != null && _isWorking) {
+        if (uid != null && _effectiveOnline) {
           DriverShiftService.flushOnlineProgress(uid);
         }
       },
@@ -96,8 +105,10 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   }
 
   Future<void> _syncPresence() async {
+    if (!_profileLoaded) return;
     await _dispatch.syncDriverPresence(
-      isOnline: _isWorking,
+      isOnline: _effectiveOnline,
+      canTakeOrders: _canTakeOrders,
       position: _driverGps,
       role: 'driver_umum',
       name: _driverName,
@@ -167,14 +178,26 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   void _listenToFirebaseData() {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
-      _ensureKtpDocumentExists(user.uid);
-
       // 1. Listen Firestore: users/{uid}
       _userSub = FirebaseFirestore.instance.collection('users').doc(user.uid).snapshots().listen((doc) {
         if (doc.exists && mounted) {
           final data = doc.data() ?? {};
           final profile = (data['driverProfile'] as Map<String, dynamic>?) ?? {};
+          final verified = data['isVerified'] == true;
+          final active = data['isActive'] != false;
+          final status = UserModel.resolveVerificationStatus(data);
+          final note = (data['verificationNote'] ?? '').toString().trim();
+          final canDrive = active && verified && status == 'approved';
+
+          // Hanya seed sample KTP untuk akun demo lama yang belum punya dokumen KTP
+          if ((data['nik'] ?? '').toString() == '1271012345670001' &&
+              (data['ktpUrl'] ?? '').toString().isEmpty &&
+              (data['ktpStorage'] ?? '').toString().isEmpty) {
+            _ensureKtpDocumentExists(user.uid);
+          }
+
           setState(() {
+            _profileLoaded = true;
             _driverName = data['name'] ?? _driverName;
             _photoUrl = (data['photoUrl'] ?? '').toString().trim();
             _vehiclePlate = data['vehiclePlate'] ?? profile['vehiclePlate'] ?? _vehiclePlate;
@@ -182,15 +205,23 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
             _rating = (data['rating'] as num?)?.toDouble() ?? (profile['rating'] as num?)?.toDouble() ?? _rating;
             _totalTrips = (data['totalTrips'] as num?)?.toInt() ?? (profile['totalTrips'] as num?)?.toInt() ?? _totalTrips;
             _todayEarnings = (data['todayEarnings'] as num?)?.toInt() ?? _todayEarnings;
-            _isActive = data['isActive'] ?? true;
-            if (data['isOnline'] is bool) {
+            _isActive = active;
+            _isVerified = verified;
+            _verificationStatus = status;
+            _verificationNote = note;
+            if (!canDrive) {
+              _isWorking = false;
+            } else if (data['isOnline'] is bool) {
               _isWorking = data['isOnline'] as bool;
             }
           });
           if (!_didInitialPresenceSync) {
             _didInitialPresenceSync = true;
             _syncPresence();
-            DriverShiftService.recordOnlineStateChange(user.uid, _isWorking);
+            DriverShiftService.recordOnlineStateChange(user.uid, _effectiveOnline);
+          } else if (!canDrive) {
+            _syncPresence();
+            DriverShiftService.recordOnlineStateChange(user.uid, false);
           }
         }
       });
@@ -222,8 +253,8 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   }
 
   Future<void> _updateOnlineStatus(bool val) async {
-    // Hanya blokir jika akun dinonaktifkan/suspend oleh Admin
-    if (val && !_isActive) {
+    // Blokir jika akun belum disetujui Admin atau sedang dinonaktifkan/suspend
+    if (val && !_canTakeOrders) {
       _showVerificationWarningDialog();
       return;
     }
@@ -244,37 +275,62 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   }
 
   void _showVerificationWarningDialog() {
+    final isRejected = _verificationStatus == 'rejected';
+    final isSuspended = !_isActive;
+    final title = isSuspended
+        ? 'Akun Dinonaktifkan Admin'
+        : (isRejected
+            ? 'Pendaftaran Belum Disetujui'
+            : 'Menunggu Persetujuan Admin');
+    final message = isSuspended
+        ? 'Akun Mitra Driver Umum Anda sedang dinonaktifkan oleh Admin sehingga belum dapat mengaktifkan status Online.'
+        : (isRejected
+            ? 'Pendaftaran Mitra Driver Umum Anda belum disetujui Admin sehingga belum bisa narik atau mengambil tumpangan.${_verificationNote.isNotEmpty ? '\n\nCatatan Admin: $_verificationNote' : ''}'
+            : 'Akun Anda sudah berhasil masuk! Namun status Anda masih Menunggu Persetujuan Admin. Anda baru bisa mengaktifkan Mode Siap Narik dan mengambil tumpangan setelah Admin menyetujui berkas KTP & foto BK motor Anda.${_verificationNote.isNotEmpty ? '\n\nCatatan Admin: $_verificationNote' : ''}');
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
-          children: const [
-            Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 28),
-            SizedBox(width: 8),
-            Text('Akun Belum Siap Narik', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          children: [
+            Icon(
+              isSuspended || isRejected
+                  ? Icons.block_rounded
+                  : Icons.hourglass_top_rounded,
+              color: isSuspended || isRejected ? Colors.red : Colors.orange,
+              size: 26,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
           ],
         ),
-        content: const Text(
-          'Sesuai ketentuan keamanan GasKampus, Mitra Driver Umum wajib mengunggah KTP, SIM C, dan STNK serta telah disetujui Admin sebelum dapat mengaktifkan status Online.',
-          style: TextStyle(fontSize: 13, height: 1.4),
+        content: Text(
+          message,
+          style: const TextStyle(fontSize: 13, height: 1.45),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Tutup', style: TextStyle(color: Colors.grey)),
+            child: const Text('Mengerti', style: TextStyle(color: Colors.grey)),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: kPrimary,
               foregroundColor: Colors.black,
+              elevation: 0,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
             onPressed: () {
               Navigator.pop(ctx);
               setState(() => _navIndex = 4); // Buka Profil
             },
-            child: const Text('Cek Dokumen KTP', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: const Text('Cek Profil & Berkas', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -582,7 +638,8 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     return Scaffold(
       backgroundColor: bgColor,
       body: DriverIncomingOrderListener(
-        isOnline: _isWorking,
+        isOnline: _effectiveOnline,
+        canTakeOrders: _canTakeOrders,
         driverName: _driverName,
         driverRole: 'driver_umum',
         vehicleBrand: _vehicleBrand,
@@ -656,16 +713,24 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _buildHeader(isDark),
+            if (_profileLoaded && !_canTakeOrders)
+              _buildApprovalStatusBanner(isDark),
             if (_isLeaderboardExpanded) _buildLeaderboardSection(isDark),
             DriverRideOrdersSection(
-              isOnline: _isWorking,
+              isOnline: _effectiveOnline,
+              canTakeOrders: _canTakeOrders,
+              verificationStatus: _verificationStatus,
+              verificationNote: _verificationNote,
               driverName: _driverName,
               driverRole: 'driver_umum',
               vehicleBrand: _vehicleBrand,
               vehiclePlate: _vehiclePlate,
               driverPosition: _driverGps,
             ),
-            DriverFoodOrdersSection(driverName: _driverName),
+            DriverFoodOrdersSection(
+              driverName: _driverName,
+              canTakeOrders: _canTakeOrders,
+            ),
             _buildEarningsCard(isDark),
             _buildScheduleShiftCard(isDark),
             _buildOrdersSection(isDark),
@@ -731,11 +796,24 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
                           child: Container(
                             padding: const EdgeInsets.all(2),
                             decoration: BoxDecoration(
-                              color: kPrimary,
+                              color: _canTakeOrders
+                                  ? kPrimary
+                                  : (_verificationStatus == 'rejected'
+                                      ? Colors.red
+                                      : Colors.orange),
                               shape: BoxShape.circle,
                               border: Border.all(color: Colors.white, width: 2),
                             ),
-                            child: const Icon(Icons.check, size: 10, color: Colors.black, weight: 700),
+                            child: Icon(
+                              _canTakeOrders
+                                  ? Icons.check
+                                  : (_verificationStatus == 'rejected'
+                                      ? Icons.close
+                                      : Icons.hourglass_top_rounded),
+                              size: 10,
+                              color: _canTakeOrders ? Colors.black : Colors.white,
+                              weight: 700,
+                            ),
                           ),
                         ),
                       ],
@@ -888,56 +966,107 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
           const SizedBox(height: 20),
 
           // Availability Toggle
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: borderColor),
-              boxShadow: [
-                BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 8, offset: const Offset(0, 2))
-              ],
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: kPrimary.withValues(alpha: 0.1),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(Icons.electric_bolt, color: kPrimary),
-                    ),
-                    const SizedBox(width: 12),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+          InkWell(
+            onTap: !_canTakeOrders ? _showVerificationWarningDialog : null,
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: cardBg,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: !_canTakeOrders
+                      ? (_verificationStatus == 'rejected'
+                          ? Colors.red.withValues(alpha: 0.45)
+                          : Colors.orange.withValues(alpha: 0.5))
+                      : borderColor,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.02),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Row(
                       children: [
-                        const Text('Status Pekerjaan',
-                            style: TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.w500)),
-                        const SizedBox(height: 2),
-                        Text(
-                          _isWorking ? 'Mode: Siap Narik' : 'Mode: Istirahat',
-                          style: TextStyle(
-                            color: _isWorking ? kPrimary : textColorPrimary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: !_canTakeOrders
+                                ? (_verificationStatus == 'rejected'
+                                    ? Colors.red.withValues(alpha: 0.14)
+                                    : Colors.orange.withValues(alpha: 0.15))
+                                : kPrimary.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            !_canTakeOrders
+                                ? Icons.lock_clock_rounded
+                                : Icons.electric_bolt,
+                            color: !_canTakeOrders
+                                ? (_verificationStatus == 'rejected'
+                                    ? Colors.red
+                                    : Colors.orange)
+                                : kPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Status Pekerjaan',
+                                style: TextStyle(
+                                  color: Colors.grey,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                !_canTakeOrders
+                                    ? (_verificationStatus == 'rejected'
+                                        ? 'Ditolak Admin · Belum Bisa Narik'
+                                        : 'Menunggu Admin · Belum Bisa Narik')
+                                    : (_effectiveOnline
+                                        ? 'Mode: Siap Narik'
+                                        : 'Mode: Istirahat'),
+                                style: TextStyle(
+                                  color: !_canTakeOrders
+                                      ? (_verificationStatus == 'rejected'
+                                          ? Colors.red
+                                          : Colors.orange.shade700)
+                                      : (_effectiveOnline
+                                          ? kPrimary
+                                          : textColorPrimary),
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
-                  ],
-                ),
-                Switch(
-                  value: _isWorking,
-                  onChanged: (val) => _updateOnlineStatus(val),
-                  activeThumbColor: kPrimary,
-                  activeTrackColor: kPrimary.withValues(alpha: 0.5),
-                ),
-              ],
+                  ),
+                  Switch(
+                    value: _effectiveOnline,
+                    onChanged: (val) => _updateOnlineStatus(val),
+                    activeThumbColor: kPrimary,
+                    activeTrackColor: kPrimary.withValues(alpha: 0.5),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -1009,6 +1138,99 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildApprovalStatusBanner(bool isDark) {
+    final isRejected = _verificationStatus == 'rejected';
+    final isSuspended = !_isActive;
+    final accent = (isRejected || isSuspended) ? Colors.red : Colors.orange;
+    final tp = isDark ? Colors.white : const Color(0xFF0F172A);
+    final ts = isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: isDark ? 0.16 : 0.1),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: accent.withValues(alpha: 0.55),
+            width: 1.4,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isRejected || isSuspended
+                      ? Icons.cancel_outlined
+                      : Icons.hourglass_top_rounded,
+                  color: accent,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isSuspended
+                        ? 'Akun Dinonaktifkan Admin'
+                        : (isRejected
+                            ? 'Pendaftaran Driver Belum Disetujui'
+                            : 'Menunggu Persetujuan Admin'),
+                    style: TextStyle(
+                      color: tp,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Text(
+                    'BELUM BISA NARIK',
+                    style: TextStyle(
+                      color: accent,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              isSuspended
+                  ? 'Akun Anda sedang dinonaktifkan oleh Admin dan tidak dapat mengambil tumpangan.'
+                  : (isRejected
+                      ? 'Pengajuan Mitra Driver Umum Anda belum disetujui Admin. Anda belum bisa mengaktifkan Mode Siap Narik atau mengambil tumpangan.'
+                      : 'Akun Anda sudah berhasil masuk! Namun Anda masih belum bisa narik atau mengambil tumpangan sebelum Admin memeriksa berkas KTP & foto BK motor serta menyetujui akun Anda.'),
+              style: TextStyle(color: ts, fontSize: 12, height: 1.45),
+            ),
+            if (_verificationNote.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Catatan Admin: $_verificationNote',
+                style: TextStyle(
+                  color: tp,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

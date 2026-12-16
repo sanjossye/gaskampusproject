@@ -15,10 +15,12 @@ const Color _kFoodAccent = Color(0xFFFF9F43);
 /// 4. `onTrip` -> Driver centang checkbox `Saya Sudah Sampai` (`completed`)
 class DriverFoodOrdersSection extends StatefulWidget {
   final String driverName;
+  final bool canTakeOrders;
 
   const DriverFoodOrdersSection({
     super.key,
     required this.driverName,
+    this.canTakeOrders = true,
   });
 
   @override
@@ -56,6 +58,8 @@ class _DriverFoodOrdersSectionState extends State<DriverFoodOrdersSection> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.canTakeOrders) return const SizedBox.shrink();
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
     final borderColor =
