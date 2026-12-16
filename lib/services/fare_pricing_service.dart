@@ -70,6 +70,8 @@ class FarePricingService {
   static double _tier1Multiplier = 0.70;
   static int? _accountCustomFarePerKm;
   static bool _hasInitialized = false;
+  static StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _pricingSub;
+  static StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _backupSub;
   static StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
 
   /// Notifier agar seluruh layar pengguna otomatis me-refresh harga saat Admin mengubah tarif
@@ -144,34 +146,21 @@ class FarePricingService {
     }
   }
 
-  /// Inisialisasi listener realtime ke Firestore & akun user aktif agar selalu up-to-date
+  /// Inisialisasi listener realtime ke Firestore & akun user aktif agar selalu up-to-date.
+  /// Listener Firestore hanya dijalankan saat user sudah login agar tidak memicu
+  /// `[cloud_firestore/permission-denied]` pada layar login.
   static void init() {
     if (_hasInitialized) return;
     _hasInitialized = true;
 
-    // 1. Listener koleksi utama distance_fare/pricing_rules
-    _firestore.collection(_collection).doc(_docId).snapshots().listen(
-      (snapshot) {
-        if (snapshot.exists && snapshot.data() != null) {
-          _applyPricingSnapshotData(snapshot.data()!);
-        }
-      },
-      onError: (_) {},
-    );
-
-    // 2. Listener koleksi backup announcements/fare_pricing_config
-    _firestore.collection(_backupCollection).doc(_backupDocId).snapshots().listen(
-      (snapshot) {
-        if (snapshot.exists && snapshot.data() != null) {
-          _applyPricingSnapshotData(snapshot.data()!);
-        }
-      },
-      onError: (_) {},
-    );
-
-    // 3. Listener ke dokumen akun yang sedang login (users/{uid}) untuk tarif khusus akun dari Admin
     FirebaseAuth.instance.authStateChanges().listen((user) {
+      _pricingSub?.cancel();
+      _backupSub?.cancel();
       _userSub?.cancel();
+      _pricingSub = null;
+      _backupSub = null;
+      _userSub = null;
+
       if (user == null) {
         if (_accountCustomFarePerKm != null) {
           _accountCustomFarePerKm = null;
@@ -179,12 +168,43 @@ class FarePricingService {
         }
         return;
       }
+
+      // 1. Listener koleksi utama distance_fare/pricing_rules
+      _pricingSub = _firestore
+          .collection(_collection)
+          .doc(_docId)
+          .snapshots()
+          .listen(
+            (snapshot) {
+              if (snapshot.exists && snapshot.data() != null) {
+                _applyPricingSnapshotData(snapshot.data()!);
+              }
+            },
+            onError: (_) {},
+          );
+
+      // 2. Listener koleksi backup announcements/fare_pricing_config
+      _backupSub = _firestore
+          .collection(_backupCollection)
+          .doc(_backupDocId)
+          .snapshots()
+          .listen(
+            (snapshot) {
+              if (snapshot.exists && snapshot.data() != null) {
+                _applyPricingSnapshotData(snapshot.data()!);
+              }
+            },
+            onError: (_) {},
+          );
+
+      // 3. Listener ke dokumen akun yang sedang login (users/{uid}) untuk tarif khusus akun dari Admin
       _userSub = _firestore.collection('users').doc(user.uid).snapshots().listen(
         (doc) {
           if (!doc.exists || doc.data() == null) return;
           final data = doc.data()!;
           final customVal = (data['customFarePerKm'] as num?)?.toInt();
-          final normalized = (customVal != null && customVal > 0) ? customVal : null;
+          final normalized =
+              (customVal != null && customVal > 0) ? customVal : null;
           if (normalized != _accountCustomFarePerKm) {
             _accountCustomFarePerKm = normalized;
             _notifyListeners();

@@ -21,6 +21,10 @@ class DriverUmumNavigationScreen extends StatefulWidget {
   final String dropoffAddress;
   final String paymentMethod;
   final String zone;
+  final LatLng? pickupLatLng;
+  final LatLng? dropoffLatLng;
+  final String? passengerId;
+  final bool initiallyArrived;
 
   const DriverUmumNavigationScreen({
     super.key,
@@ -32,6 +36,10 @@ class DriverUmumNavigationScreen extends StatefulWidget {
     this.dropoffAddress = 'Gedung C - Zona B (Fakultas Teknik USU)',
     this.paymentMethod = 'GasPay',
     this.zone = 'Zona B',
+    this.pickupLatLng,
+    this.dropoffLatLng,
+    this.passengerId,
+    this.initiallyArrived = false,
   });
 
   @override
@@ -77,11 +85,16 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
   @override
   void initState() {
     super.initState();
-    _pickupLatLng = MapRouteService.resolveCoordinate(widget.pickupAddress);
-    _dropoffLatLng = MapRouteService.resolveCoordinate(
-      widget.dropoffAddress,
-      fallbackZone: widget.zone,
-    );
+    _hasArrived = widget.initiallyArrived;
+    _pickupLatLng =
+        widget.pickupLatLng ??
+        MapRouteService.resolveCoordinate(widget.pickupAddress);
+    _dropoffLatLng =
+        widget.dropoffLatLng ??
+        MapRouteService.resolveCoordinate(
+          widget.dropoffAddress,
+          fallbackZone: widget.zone,
+        );
 
     _pulseController = AnimationController(
       vsync: this,
@@ -866,6 +879,9 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                         dropoffAddress: widget.dropoffAddress,
                         paymentMethod: widget.paymentMethod,
                         zone: widget.zone,
+                        pickupLatLng: _pickupLatLng,
+                        dropoffLatLng: _dropoffLatLng,
+                        passengerId: widget.passengerId,
                       ),
                     ),
                   );

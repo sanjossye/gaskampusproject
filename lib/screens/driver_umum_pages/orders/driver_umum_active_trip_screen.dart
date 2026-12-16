@@ -8,6 +8,7 @@ import 'package:latlong2/latlong.dart';
 import 'driver_umum_trip_complete_screen.dart';
 import '../../../services/trip_service.dart';
 import '../../../services/map_route_service.dart';
+import '../../../services/wallet_service.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kCampusDark = Color(0xFF1D2210);
@@ -21,6 +22,9 @@ class DriverUmumActiveTripScreen extends StatefulWidget {
   final String dropoffAddress;
   final String paymentMethod;
   final String zone;
+  final LatLng? pickupLatLng;
+  final LatLng? dropoffLatLng;
+  final String? passengerId;
 
   const DriverUmumActiveTripScreen({
     super.key,
@@ -32,6 +36,9 @@ class DriverUmumActiveTripScreen extends StatefulWidget {
     this.dropoffAddress = 'Gedung C - Zona B (Fakultas Teknik USU)',
     this.paymentMethod = 'GasPay',
     this.zone = 'Zona B',
+    this.pickupLatLng,
+    this.dropoffLatLng,
+    this.passengerId,
   });
 
   @override
@@ -76,11 +83,15 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
   @override
   void initState() {
     super.initState();
-    _pickupLatLng = MapRouteService.resolveCoordinate(widget.pickupAddress);
-    _dropoffLatLng = MapRouteService.resolveCoordinate(
-      widget.dropoffAddress,
-      fallbackZone: widget.zone,
-    );
+    _pickupLatLng =
+        widget.pickupLatLng ??
+        MapRouteService.resolveCoordinate(widget.pickupAddress);
+    _dropoffLatLng =
+        widget.dropoffLatLng ??
+        MapRouteService.resolveCoordinate(
+          widget.dropoffAddress,
+          fallbackZone: widget.zone,
+        );
     _driverLatLng = _pickupLatLng;
     _lastRoutedGps = _pickupLatLng;
     _driverHeading = MapRouteService.calculateBearingDegrees(
@@ -468,6 +479,7 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
         driverId: driverId,
         fareAmount: widget.fareAmount,
         paymentMethod: widget.paymentMethod,
+        passengerId: widget.passengerId,
       );
 
       if (!mounted) return;
@@ -480,8 +492,8 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
         SnackBar(
           content: Text(
             isCash
-                ? 'Trip Selesai! Terima Tunai Rp ${widget.fareAmount}. Komisi 15% (Rp $commission) dipotong dari saldo GasPay.'
-                : 'Trip Selesai! Pendapatan bersih Rp $netEarnings telah masuk ke saldo GasPay kamu.',
+                ? 'Trip Selesai! Terima Tunai Rp ${WalletService.formatRupiah(widget.fareAmount)}. Komisi platform Rp ${WalletService.formatRupiah(commission)} dipotong dari saldo GasPay.'
+                : 'Trip Selesai! Pendapatan bersih Rp ${WalletService.formatRupiah(netEarnings)} telah masuk ke saldo GasPay kamu.',
           ),
           backgroundColor: Colors.green,
           behavior: SnackBarBehavior.floating,

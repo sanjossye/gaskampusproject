@@ -942,6 +942,7 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
     final now = DateTime.now();
     String docId = 'food_${now.millisecondsSinceEpoch}';
     int? remainingBalance;
+    bool walletCharged = false;
 
     try {
       final user = FirebaseAuth.instance.currentUser;
@@ -953,31 +954,20 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
           buyerName = (uDoc.data()?['name'] ?? 'Mahasiswa').toString();
         } catch (_) {}
 
+        final docRef = db.collection('orders').doc();
+        docId = docRef.id;
+
         if (_selectedPayment == 0) {
-          final walletRef = db.collection('wallets').doc(user.uid);
-          final txRef = walletRef.collection('transactions').doc();
-          remainingBalance = await db.runTransaction<int>((tx) async {
-            final snap = await tx.get(walletRef);
-            final cur = (snap.data()?['balance'] as num?)?.toInt() ?? 0;
-            final next = math.max(0, cur - totalPay);
-            tx.set(walletRef, {
-              'userId': user.uid,
-              'balance': next,
-              'updatedAt': now.toIso8601String(),
-            }, SetOptions(merge: true));
-            tx.set(txRef, {
-              'transactionId': txRef.id,
-              'walletId': user.uid,
-              'type': 'payment',
-              'amount': totalPay,
-              'description': 'Pesan Makan di ${widget.merchant.name}',
-              'createdAt': now.toIso8601String(),
-            });
-            return next;
-          });
+          remainingBalance = await WalletService().payOrder(
+            uid: user.uid,
+            amount: totalPay,
+            relatedOrderId: docId,
+            description: 'Pesan Makan di ${widget.merchant.name}',
+          );
+          walletCharged = true;
         }
 
-        final docRef = await db.collection('orders').add({
+        await docRef.set({
           'passengerId': user.uid,
           'passengerName': buyerName,
           'driverId': null,
@@ -1004,11 +994,52 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
           'distanceKm': _distanceKm,
           'paymentMethod': paymentCode,
           'paymentStatus': paymentCode == 'Tunai' ? 'unpaid' : 'paid',
+          'walletCharged': walletCharged,
+          'walletSettled': false,
           'createdAt': now.toIso8601String(),
         }).timeout(const Duration(seconds: 8));
-        docId = docRef.id;
       }
-    } catch (_) {}
+    } on InsufficientBalanceException catch (e) {
+      if (!mounted || !sheetCtx.mounted) return;
+      setSheet(() => _submitting = false);
+      setState(() => _submitting = false);
+      await showInsufficientGasPaySheet(
+        context: sheetCtx,
+        currentBalance: e.currentBalance,
+        requiredAmount: e.requiredAmount,
+        onTopUp: () => showTopUpModal(context),
+        onSwitchToCash: () {
+          setSheet(() => _selectedPayment = 2);
+          setState(() => _selectedPayment = 2);
+        },
+      );
+      return;
+    } catch (e) {
+      if (walletCharged) {
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null) {
+          try {
+            await WalletService().refundOrder(
+              uid: uid,
+              amount: totalPay,
+              relatedOrderId: docId,
+              description: 'Pengembalian dana gagal pesan makan ${widget.merchant.name}',
+            );
+          } catch (_) {}
+        }
+      }
+      if (!mounted) return;
+      setSheet(() => _submitting = false);
+      setState(() => _submitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal membuat pesanan makanan: $e'),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
 
     final formattedTotal = MerchantService.formatRupiah(totalPay);
     SessionOrderStore.addOrder(

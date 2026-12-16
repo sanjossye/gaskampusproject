@@ -1,10 +1,11 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../../widgets/gas_faces.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import '../login_screen.dart';
-import 'topup_modal.dart';
+import '../wallet_screen.dart';
 import 'favorite_drivers_screen.dart';
 import 'settings_screen.dart';
 import 'jadwal_kuliah_screen.dart';
@@ -44,6 +45,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   int _walletBalance = 0;
   int _totalTrips = 0;
   double _rating = 5.0;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
 
   @override
   void initState() {
@@ -51,10 +54,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _loadStudentProfile();
   }
 
+  @override
+  void dispose() {
+    _userSub?.cancel();
+    _walletSub?.cancel();
+    super.dispose();
+  }
+
   void _loadStudentProfile() {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
-    FirebaseFirestore.instance
+    _userSub?.cancel();
+    _userSub = FirebaseFirestore.instance
         .collection('users')
         .doc(user.uid)
         .snapshots()
@@ -78,7 +89,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
             });
           }
         });
-    FirebaseFirestore.instance
+    _walletSub?.cancel();
+    _walletSub = FirebaseFirestore.instance
         .collection('wallets')
         .doc(user.uid)
         .snapshots()
@@ -694,10 +706,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
       },
       {
         'icon': Icons.account_balance_wallet_rounded,
-        'title': 'Dompet & Top Up',
+        'title': 'Dompet GasPay & Mutasi',
         'subtitle': 'Saldo: Rp ${_formatRp(_walletBalance)}',
         'badge': null,
-        'onTap': () => showTopUpModal(context),
+        'onTap': () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => WalletScreen(onBack: () => Navigator.pop(context)),
+          ),
+        ),
       },
       {
         'icon': Icons.confirmation_number_rounded,

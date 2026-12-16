@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../models/merchant_model.dart';
+import 'notification_service.dart';
+import 'wallet_service.dart';
 
 /// Kategori toko makanan yang tersedia saat registrasi dan pengelolaan toko.
 const List<String> kMerchantCategories = [
@@ -338,15 +340,155 @@ class MerchantService {
   }
 
   /// Driver mencentang "Saya Sudah Sampai" saat pesanan makanan tiba di lokasi pemesan.
+  /// Sekaligus mengkreditkan ongkir bersih (`deliveryFare`) ke dompet driver secara atomik & idempoten.
   Future<void> confirmFoodArrivedByDriver(String orderId) async {
-    final now = DateTime.now().toIso8601String();
-    await _orders.doc(orderId).update({
-      'status': 'completed',
-      'paymentStatus': 'paid',
-      'arrivedCheckedByDriver': true,
-      'completedAt': now,
-      'updatedAt': now,
+    final now = DateTime.now();
+    final nowIso = now.toIso8601String();
+    final todayKey = WalletService.todayDateKey(now);
+    final orderRef = _orders.doc(orderId);
+
+    String driverId = '';
+    String passengerId = '';
+    String merchantName = 'GasMakan';
+    DriverSettlement? settled;
+
+    await _db.runTransaction<void>((tx) async {
+      final orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists) return;
+      final data = orderSnap.data() ?? {};
+
+      final bool alreadySettled = data['walletSettled'] == true;
+      driverId = (data['driverId'] ?? '').toString().trim();
+      passengerId = (data['passengerId'] ?? '').toString().trim();
+      merchantName =
+          (data['merchantName'] ?? data['originName'] ?? 'GasMakan').toString();
+      final int deliveryFare =
+          (data['deliveryFare'] as num?)?.toInt() ??
+          (data['fareAmount'] as num?)?.toInt() ??
+          0;
+      final String payMethod = (data['paymentMethod'] ?? 'GasPay').toString();
+
+      DocumentReference<Map<String, dynamic>>? driverRef;
+      DocumentReference<Map<String, dynamic>>? driverWalletRef;
+      Map<String, dynamic> driverData = const {};
+      int curDriverBal = 0;
+
+      if (!alreadySettled && driverId.isNotEmpty) {
+        driverRef = _db.collection('users').doc(driverId);
+        driverWalletRef = _db.collection('wallets').doc(driverId);
+        final dSnap = await tx.get(driverRef);
+        driverData = dSnap.data() ?? const {};
+        final wSnap = await tx.get(driverWalletRef);
+        curDriverBal = (wSnap.data()?['balance'] as num?)?.toInt() ?? 0;
+      }
+
+      final String driverRole =
+          (driverData['role'] ?? 'driver_umum').toString();
+      final calc = WalletService.calculateDriverSettlement(
+        fareAmount: deliveryFare,
+        driverRole: driverRole,
+        paymentMethod: payMethod,
+      );
+
+      tx.set(
+        orderRef,
+        {
+          'status': 'completed',
+          'paymentStatus': 'paid',
+          'walletSettled': true,
+          'arrivedCheckedByDriver': true,
+          'commissionAmount': calc.commission,
+          'netEarnings': calc.netEarnings,
+          'completedAt': nowIso,
+          'updatedAt': nowIso,
+        },
+        SetOptions(merge: true),
+      );
+
+      if (!alreadySettled &&
+          driverId.isNotEmpty &&
+          driverRef != null &&
+          driverWalletRef != null) {
+        settled = calc;
+        final prevDate = (driverData['todayEarningsDate'] ?? '').toString();
+        final prevToday = prevDate == todayKey
+            ? ((driverData['todayEarnings'] as num?)?.toInt() ?? 0)
+            : 0;
+
+        tx.set(
+          driverRef,
+          {
+            'totalTrips': FieldValue.increment(1),
+            'todayEarnings': prevToday + calc.netEarnings,
+            'todayEarningsDate': todayKey,
+            'updatedAt': nowIso,
+          },
+          SetOptions(merge: true),
+        );
+
+        tx.set(
+          driverWalletRef,
+          {
+            'userId': driverId,
+            'balance': curDriverBal + calc.driverWalletDelta,
+            'updatedAt': nowIso,
+          },
+          SetOptions(merge: true),
+        );
+
+        if (deliveryFare > 0) {
+          final pct = (calc.commissionRate * 100).round();
+          final txRef = driverWalletRef.collection('transactions').doc();
+          if (calc.isCash) {
+            tx.set(txRef, {
+              'transactionId': txRef.id,
+              'walletId': driverId,
+              'type': 'commission',
+              'amount': calc.commission,
+              'description':
+                  'Komisi platform $pct% antar GasMakan ($merchantName)',
+              'relatedOrderId': orderId,
+              'createdAt': nowIso,
+            });
+          } else {
+            tx.set(txRef, {
+              'transactionId': txRef.id,
+              'walletId': driverId,
+              'type': 'earning',
+              'amount': calc.netEarnings,
+              'description':
+                  'Pendapatan bersih antar GasMakan ($merchantName)',
+              'relatedOrderId': orderId,
+              'createdAt': nowIso,
+            });
+          }
+        }
+      }
     });
+
+    if (settled != null && driverId.isNotEmpty) {
+      await NotificationService.addNotification(
+        uid: driverId,
+        title: settled!.isCash
+            ? 'Pengantaran GasMakan Selesai'
+            : 'Ongkir GasMakan Masuk!',
+        body: settled!.isCash
+            ? 'Pesanan dari $merchantName selesai diantar. Komisi Rp ${WalletService.formatRupiah(settled!.commission)} dipotong dari saldo GasPay.'
+            : 'Pesanan dari $merchantName selesai diantar. Pendapatan bersih Rp ${WalletService.formatRupiah(settled!.netEarnings)} masuk ke saldo GasPay Anda.',
+        type: 'earning',
+        amount: settled!.netEarnings,
+        relatedId: orderId,
+      );
+    }
+    if (passengerId.isNotEmpty) {
+      await NotificationService.addNotification(
+        uid: passengerId,
+        title: 'Pesanan Makanan Tiba!',
+        body: 'Pesanan Anda dari $merchantName telah diantar driver. Selamat menikmati!',
+        type: 'order',
+        relatedId: orderId,
+      );
+    }
   }
 
   /// Perbarui status pesanan makanan oleh merchant (`accepted`, `preparing`, `going_to_merchant`, `picked_up`, `onTrip`, `completed`, `cancelled`).

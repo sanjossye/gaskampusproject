@@ -1,13 +1,17 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
+import '../../models/user_model.dart';
 import '../../services/map_route_service.dart';
 import '../../services/notification_service.dart';
+import '../../services/ride_dispatch_service.dart';
 import '../../widgets/gas_faces.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
+import '../wallet_screen.dart';
 import 'promo_screen.dart';
 import 'pesanan_screen.dart' as pesanan;
 import 'profile_screen.dart';
@@ -76,6 +80,8 @@ class _HomeScreenState extends State<HomeScreen>
   String _userPhotoUrl = '';
   int _walletBalance = 0;
   int _coinBalance = 0;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
 
   // Live GPS State untuk Mahasiswa (tetap meminta lokasi real perangkat)
   LatLng _studentGps =
@@ -108,7 +114,8 @@ class _HomeScreenState extends State<HomeScreen>
   void _loadUserData() {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
-      FirebaseFirestore.instance
+      _userSub?.cancel();
+      _userSub = FirebaseFirestore.instance
           .collection('users')
           .doc(user.uid)
           .snapshots()
@@ -131,7 +138,8 @@ class _HomeScreenState extends State<HomeScreen>
             }
           });
 
-      FirebaseFirestore.instance
+      _walletSub?.cancel();
+      _walletSub = FirebaseFirestore.instance
           .collection('wallets')
           .doc(user.uid)
           .snapshots()
@@ -206,6 +214,8 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _userSub?.cancel();
+    _walletSub?.cancel();
     _gpsStreamSub?.cancel();
     _gpsPulseCtrl.dispose();
     _fadeCtrl.dispose();
@@ -648,74 +658,109 @@ class _HomeScreenState extends State<HomeScreen>
   // 2. Wallet Card
   // ─────────────────────────────────────────────────────────────────────────
   Widget _buildWalletCard() {
-    return Container(
-      margin: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-      decoration: BoxDecoration(
-        color: kPrimary,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: kTextOnPrimary.withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(99),
-                  border: Border.all(color: kTextOnPrimary.withOpacity(0.15)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.bolt_rounded,
-                      size: 13,
-                      color: kTextOnPrimary.withOpacity(0.65),
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      'GasPay Campus',
-                      style: _body(
-                        kTextOnPrimary.withOpacity(0.65),
-                        11,
-                        FontWeight.w700,
-                        ls: 0.4,
+    void openWallet() {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => WalletScreen(onBack: () => Navigator.pop(context)),
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onTap: openWallet,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+        decoration: BoxDecoration(
+          color: kPrimary,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: kTextOnPrimary.withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: kTextOnPrimary.withOpacity(0.15)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.bolt_rounded,
+                        size: 13,
+                        color: kTextOnPrimary.withOpacity(0.65),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 4),
+                      Text(
+                        'GasPay Campus',
+                        style: _body(
+                          kTextOnPrimary.withOpacity(0.65),
+                          11,
+                          FontWeight.w700,
+                          ls: 0.4,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const Spacer(),
-              _buildWalletAction(
-                Icons.add_rounded,
-                onTap: () => showTopUpModal(context),
-              ),
-              const SizedBox(width: 8),
-              _buildWalletAction(
-                Icons.history_rounded,
-                onTap: () => setState(() {
-                  _navIndex = 2;
-                  _historySignal++;
-                }),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                const Spacer(),
+                _buildWalletAction(
+                  Icons.add_rounded,
+                  onTap: () => showTopUpModal(context),
+                ),
+                const SizedBox(width: 8),
+                _buildWalletAction(
+                  Icons.account_balance_wallet_outlined,
+                  onTap: openWallet,
+                ),
+                const SizedBox(width: 8),
+                _buildWalletAction(
+                  Icons.history_rounded,
+                  onTap: () => setState(() {
+                    _navIndex = 2;
+                    _historySignal++;
+                  }),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Saldo · Ketuk untuk lihat mutasi',
+                        style: _body(
+                          kTextOnPrimary.withOpacity(0.6),
+                          11,
+                          FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Rp ${_formatCurrency(_walletBalance)}',
+                        style: _display(kTextOnPrimary, 26, FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Text(
-                      'Saldo',
+                      'GasCoin',
                       style: _body(
                         kTextOnPrimary.withOpacity(0.55),
                         11,
@@ -723,45 +768,27 @@ class _HomeScreenState extends State<HomeScreen>
                       ),
                     ),
                     const SizedBox(height: 3),
-                    Text(
-                      'Rp ${_formatCurrency(_walletBalance)}',
-                      style: _display(kTextOnPrimary, 26, FontWeight.w800),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.toll_rounded,
+                          size: 15,
+                          color: kTextOnPrimary.withOpacity(0.75),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _formatCurrency(_coinBalance),
+                          style: _body(kTextOnPrimary, 17, FontWeight.bold),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    'GasCoin',
-                    style: _body(
-                      kTextOnPrimary.withOpacity(0.55),
-                      11,
-                      FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.toll_rounded,
-                        size: 15,
-                        color: kTextOnPrimary.withOpacity(0.75),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        _formatCurrency(_coinBalance),
-                        style: _body(kTextOnPrimary, 17, FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ],
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1086,60 +1113,97 @@ class _HomeScreenState extends State<HomeScreen>
           .where('isOnline', isEqualTo: true)
           .snapshots(),
       builder: (context, snapshot) {
-        final landmarkPool = [
-          'Fakultas Teknik USU',
-          'Biro Rektor USU',
-          'Perpustakaan Pusat USU',
-          'Pintu 1 USU',
-          'Vokasi USU',
-        ];
+        final List<Map<String, String>> drivers = [];
 
-        List<Map<String, String>> drivers = [];
-
-        if (snapshot.hasData && snapshot.data!.docs.isNotEmpty) {
-          int idx = 0;
-          drivers = snapshot.data!.docs.map((doc) {
+        if (snapshot.hasData) {
+          for (final doc in snapshot.data!.docs) {
             final data = doc.data();
+            if (!UserModel.canDriverTakeOrders(data)) continue;
+            if (!RideDispatchService.isDriverPresenceFresh(data)) continue;
+
             final fullName = (data['name'] as String? ?? 'Driver').trim();
             final parts = fullName.split(' ');
-            final shortName = parts.length > 1
+            final shortName = parts.length > 1 && parts[1].isNotEmpty
                 ? '${parts[0]} ${parts[1][0]}.'
                 : parts[0];
             final ratingVal = (data['rating'] as num?)?.toDouble() ?? 5.0;
-            final landmark = landmarkPool[idx % landmarkPool.length];
-            final metrics = MapRouteService.estimateMetricsFromDevice(
-              _studentGps,
-              landmark,
-            );
-            final km = (metrics['distanceKm'] as double).toStringAsFixed(1);
-            final eta = metrics['etaMinutes'] as int;
-            idx++;
+            final dLat = (data['lastLat'] as num?)?.toDouble();
+            final dLng = (data['lastLng'] as num?)?.toDouble();
+            final pos = (dLat != null && dLng != null)
+                ? LatLng(dLat, dLng)
+                : MapRouteService.defaultKampusCenter;
+            final distKm =
+                MapRouteService.distanceInMeters(_studentGps, pos) / 1000.0;
+            final eta = math.max(1, ((distKm / 24.0) * 60.0).ceil());
 
-            return {
+            drivers.add({
               'name': shortName,
-              'rating': ratingVal.toStringAsFixed(1),
-              'dist': '$km km (~$eta mnt)',
-              'landmark': landmark,
-            };
-          }).toList();
-        } else {
-          drivers = List.generate(3, (i) {
-            final names = ['Budi S.', 'Siti A.', 'Agus P.'];
-            final ratings = ['4.9', '5.0', '4.8'];
-            final landmark = landmarkPool[i % landmarkPool.length];
-            final metrics = MapRouteService.estimateMetricsFromDevice(
-              _studentGps,
-              landmark,
-            );
-            final km = (metrics['distanceKm'] as double).toStringAsFixed(1);
-            final eta = metrics['etaMinutes'] as int;
-            return {
-              'name': names[i],
-              'rating': ratings[i],
-              'dist': '$km km (~$eta mnt)',
-              'landmark': landmark,
-            };
-          });
+              'rating': (ratingVal > 0 ? ratingVal : 5.0).toStringAsFixed(1),
+              'dist': '${distKm.toStringAsFixed(1)} km (~$eta mnt)',
+              'landmark': 'Gedung Biro Rektor USU',
+            });
+          }
+        }
+
+        if (drivers.isEmpty) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: GestureDetector(
+              onTap: () => showNearbyDriversModal(
+                context,
+                onOrderWithDriver: (drv) {
+                  _openOrderWithDestination(
+                    (drv['locationName'] as String?) ?? 'Gedung Biro Rektor USU',
+                  );
+                },
+              ),
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: isDark ? kCardDark : kCardLight,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: isDark ? kBorderDark : kBorderLight,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: kPrimary.withValues(alpha: 0.16),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.radar_rounded,
+                        color: isDark ? kPrimary : kPrimaryDeep,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Belum ada driver aktif saat ini',
+                            style: _body(tp, 13, FontWeight.bold),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Ketuk untuk membuka peta radar atau langsung pesan antar.',
+                            style: _body(ts, 11.5, FontWeight.w500),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: ts),
+                  ],
+                ),
+              ),
+            ),
+          );
         }
 
         return SizedBox(

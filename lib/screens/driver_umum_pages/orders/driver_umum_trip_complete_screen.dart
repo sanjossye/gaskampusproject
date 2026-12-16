@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'driver_umum_receipt_screen.dart';
 import '../../../services/trip_service.dart';
+import '../../../services/wallet_service.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kCampusDark = Color(0xFF1D2210);
@@ -109,21 +110,33 @@ class _DriverUmumTripCompleteScreenState extends State<DriverUmumTripCompleteScr
     SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.dark);
 
     return Scaffold(
-      backgroundColor: Colors.grey[200],
+      backgroundColor: kCampusDark,
       body: Stack(
         children: [
-          // 1. Map Background (Simulated)
+          // 1. Clean Themed Background (tanpa gambar eksternal)
           Positioned.fill(
-            child: Image.network(
-              'https://images.unsplash.com/photo-1526778548025-fa2f459cd5c1?auto=format&fit=crop&q=80&w=1000',
-              fit: BoxFit.cover,
+            child: Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0xFF1A220D),
+                    Color(0xFF283612),
+                    Color(0xFF13180A),
+                  ],
+                ),
+              ),
             ),
           ),
 
-          // 1.1 Map Blur Overlay
-          Positioned.fill(
-            child: Container(
-              color: Colors.white.withValues(alpha: 0.3),
+          Positioned(
+            right: -40,
+            top: 40,
+            child: Icon(
+              Icons.map_rounded,
+              size: 260,
+              color: kPrimary.withValues(alpha: 0.08),
             ),
           ),
 
@@ -274,12 +287,12 @@ class _DriverUmumTripCompleteScreenState extends State<DriverUmumTripCompleteScr
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'PENDAPATAN BERSIH (85%)',
+                              'PENDAPATAN BERSIH DRIVER',
                               style: TextStyle(color: Colors.grey[600], fontSize: 10, fontWeight: FontWeight.bold),
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'Rp ${widget.netEarnings}',
+                              'Rp ${WalletService.formatRupiah(widget.netEarnings)}',
                               style: const TextStyle(color: Colors.green, fontSize: 20, fontWeight: FontWeight.w900),
                             ),
                           ],

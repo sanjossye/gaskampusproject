@@ -1,9 +1,11 @@
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:latlong2/latlong.dart';
 import '../models/user_model.dart';
 import 'map_route_service.dart';
 import 'notification_service.dart';
+import 'wallet_service.dart';
 
 class _DriverCandidate {
   final String uid;
@@ -434,49 +436,310 @@ class RideDispatchService {
   }
 
   /// Driver menyelesaikan pengantaran saat sudah sampai di tujuan user.
-  Future<void> completeRideOrder({
+  /// Sekaligus mengeksekusi penyelesaian keuangan secara atomik & idempoten:
+  /// - Memastikan pembayaran GasPay penumpang sudah terpotong (tanpa dobel potong)
+  /// - Menambahkan pendapatan bersih driver ke `wallets/{driverId}` (atau memotong komisi jika Tunai)
+  /// - Mencatat mutasi di `wallets/{driverId}/transactions` & memperbarui `todayEarnings` / `totalTrips`
+  /// - Mengirim notifikasi nyata ke driver dan penumpang.
+  Future<DriverSettlement> completeRideOrder({
     required String orderId,
     required String driverId,
   }) async {
-    final now = DateTime.now().toIso8601String();
-    final batch = _db.batch();
-    batch.set(
-      _db.collection('orders').doc(orderId),
-      {
-        'status': 'completed',
-        'paymentStatus': 'paid',
-        'completedAt': now,
-        'updatedAt': now,
-      },
-      SetOptions(merge: true),
-    );
-    batch.set(
-      _db.collection('users').doc(driverId),
-      {
-        'activeOrderId': null,
-        'totalTrips': FieldValue.increment(1),
-        'updatedAt': now,
-      },
-      SetOptions(merge: true),
-    );
-    await batch.commit();
+    final now = DateTime.now();
+    final nowIso = now.toIso8601String();
+    final todayKey = WalletService.todayDateKey(now);
 
-    await NotificationService.addNotification(
-      uid: driverId,
-      title: 'Perjalanan Antar Selesai',
-      body: 'Pesanan antar #$orderId telah selesai dan tercatat di riwayat perjalanan Anda.',
-      type: 'earning',
-      relatedId: orderId,
-    );
+    final orderRef = _db.collection('orders').doc(orderId);
+    final driverRef = _db.collection('users').doc(driverId);
+    final driverWalletRef = _db.collection('wallets').doc(driverId);
+
+    String passengerId = '';
+    String destinationLabel = 'tujuan';
+    bool didSettleNow = false;
+
+    final settlement = await _db.runTransaction<DriverSettlement>((tx) async {
+      final orderSnap = await tx.get(orderRef);
+      final orderData = orderSnap.data() ?? <String, dynamic>{};
+
+      final int fareAmount = (orderData['fareAmount'] as num?)?.toInt() ?? 0;
+      final String paymentMethod =
+          (orderData['paymentMethod'] ?? 'GasPay').toString();
+      final String orderDriverRole =
+          (orderData['driverRole'] ?? '').toString().trim();
+      passengerId = (orderData['passengerId'] ?? '').toString().trim();
+      destinationLabel =
+          (orderData['destinationAddress'] ??
+                  orderData['dropoffAddress'] ??
+                  'tujuan')
+              .toString();
+
+      final driverSnap = await tx.get(driverRef);
+      final driverData = driverSnap.data() ?? <String, dynamic>{};
+      final String resolvedRole = orderDriverRole.isNotEmpty
+          ? orderDriverRole
+          : (driverData['role'] ?? 'driver_umum').toString();
+
+      final DriverSettlement calc = WalletService.calculateDriverSettlement(
+        fareAmount: fareAmount,
+        driverRole: resolvedRole,
+        paymentMethod: paymentMethod,
+      );
+
+      final bool alreadySettled = orderData['walletSettled'] == true;
+      final bool alreadyCharged = orderData['walletCharged'] == true;
+
+      // Baca dompet driver (dan dompet penumpang bila belum terpotong saat pesan)
+      final driverWalletSnap = await tx.get(driverWalletRef);
+      final int curDriverBal =
+          (driverWalletSnap.data()?['balance'] as num?)?.toInt() ?? 0;
+
+      DocumentReference<Map<String, dynamic>>? passengerWalletRef;
+      int curPassengerBal = 0;
+      final bool shouldChargePassengerNow =
+          !alreadySettled &&
+          !alreadyCharged &&
+          calc.isGasPay &&
+          passengerId.isNotEmpty &&
+          fareAmount > 0;
+      if (shouldChargePassengerNow) {
+        passengerWalletRef = _db.collection('wallets').doc(passengerId);
+        final passengerWalletSnap = await tx.get(passengerWalletRef);
+        curPassengerBal =
+            (passengerWalletSnap.data()?['balance'] as num?)?.toInt() ?? 0;
+      }
+
+      // 1. Perbarui dokumen order
+      tx.set(
+        orderRef,
+        {
+          'status': 'completed',
+          'paymentStatus': 'paid',
+          'walletCharged': true,
+          'walletSettled': true,
+          'commissionAmount': calc.commission,
+          'netEarnings': calc.netEarnings,
+          'completedAt': nowIso,
+          'updatedAt': nowIso,
+        },
+        SetOptions(merge: true),
+      );
+
+      // 2. Eksekusi dompet & statistik driver (hanya sekali / idempoten)
+      if (!alreadySettled) {
+        didSettleNow = true;
+
+        final prevTodayDate = (driverData['todayEarningsDate'] ?? '').toString();
+        final prevTodayEarnings = prevTodayDate == todayKey
+            ? ((driverData['todayEarnings'] as num?)?.toInt() ?? 0)
+            : 0;
+        final nextTodayEarnings = prevTodayEarnings + calc.netEarnings;
+
+        tx.set(
+          driverRef,
+          {
+            'activeOrderId': null,
+            'totalTrips': FieldValue.increment(1),
+            'todayEarnings': nextTodayEarnings,
+            'todayEarningsDate': todayKey,
+            'updatedAt': nowIso,
+          },
+          SetOptions(merge: true),
+        );
+
+        final int nextDriverBal = curDriverBal + calc.driverWalletDelta;
+        tx.set(
+          driverWalletRef,
+          {
+            'userId': driverId,
+            'balance': nextDriverBal,
+            'updatedAt': nowIso,
+          },
+          SetOptions(merge: true),
+        );
+
+        if (fareAmount > 0) {
+          final driverTxRef = driverWalletRef.collection('transactions').doc();
+          final int pct = (calc.commissionRate * 100).round();
+          if (calc.isCash) {
+            tx.set(driverTxRef, {
+              'transactionId': driverTxRef.id,
+              'walletId': driverId,
+              'type': 'commission',
+              'amount': calc.commission,
+              'description':
+                  'Komisi platform $pct% trip tunai ke $destinationLabel (Tarif Rp ${WalletService.formatRupiah(fareAmount)})',
+              'relatedOrderId': orderId,
+              'createdAt': nowIso,
+            });
+          } else {
+            tx.set(driverTxRef, {
+              'transactionId': driverTxRef.id,
+              'walletId': driverId,
+              'type': 'earning',
+              'amount': calc.netEarnings,
+              'description':
+                  'Pendapatan bersih trip $paymentMethod ke $destinationLabel (Tarif Rp ${WalletService.formatRupiah(fareAmount)} - Komisi $pct% Rp ${WalletService.formatRupiah(calc.commission)})',
+              'relatedOrderId': orderId,
+              'createdAt': nowIso,
+            });
+          }
+        }
+
+        if (shouldChargePassengerNow && passengerWalletRef != null) {
+          final int nextPassengerBal = math.max(0, curPassengerBal - fareAmount);
+          tx.set(
+            passengerWalletRef,
+            {
+              'userId': passengerId,
+              'balance': nextPassengerBal,
+              'updatedAt': nowIso,
+            },
+            SetOptions(merge: true),
+          );
+          final pTxRef = passengerWalletRef.collection('transactions').doc();
+          tx.set(pTxRef, {
+            'transactionId': pTxRef.id,
+            'walletId': passengerId,
+            'type': 'payment',
+            'amount': fareAmount,
+            'description': 'Pembayaran perjalanan antar ke $destinationLabel',
+            'relatedOrderId': orderId,
+            'createdAt': nowIso,
+          });
+        }
+      } else {
+        tx.set(
+          driverRef,
+          {
+            'activeOrderId': null,
+            'updatedAt': nowIso,
+          },
+          SetOptions(merge: true),
+        );
+      }
+
+      return calc;
+    });
+
+    if (didSettleNow) {
+      final int pct = (settlement.commissionRate * 100).round();
+      await NotificationService.addNotification(
+        uid: driverId,
+        title: settlement.isCash
+            ? 'Perjalanan Tunai Selesai'
+            : 'Pendapatan Trip Masuk!',
+        body: settlement.isCash
+            ? 'Trip ke $destinationLabel selesai (Tunai Rp ${WalletService.formatRupiah(settlement.fareAmount)}). Komisi $pct% (Rp ${WalletService.formatRupiah(settlement.commission)}) dipotong dari saldo GasPay.'
+            : 'Trip ke $destinationLabel selesai via GasPay/QRIS. Pendapatan bersih Rp ${WalletService.formatRupiah(settlement.netEarnings)} masuk ke dompet GasPay Anda.',
+        type: 'earning',
+        amount: settlement.netEarnings,
+        relatedId: orderId,
+      );
+
+      if (passengerId.isNotEmpty) {
+        await NotificationService.addNotification(
+          uid: passengerId,
+          title: 'Perjalanan Selesai',
+          body:
+              'Anda telah tiba di $destinationLabel. Tarif Rp ${WalletService.formatRupiah(settlement.fareAmount)}.',
+          type: 'order',
+          amount: settlement.fareAmount,
+          relatedId: orderId,
+        );
+      }
+    }
+
+    return settlement;
   }
 
   /// Penumpang membatalkan pesanan antar saat masih mencari driver.
-  Future<void> cancelRideOrderByPassenger(String orderId) async {
+  /// Jika saldo GasPay sudah terpotong saat memesan, dana otomatis dikembalikan (refund).
+  Future<bool> cancelRideOrderByPassenger(String orderId) async {
     final now = DateTime.now().toIso8601String();
-    await _db.collection('orders').doc(orderId).set({
-      'status': 'cancelled',
-      'offeredDriverId': null,
-      'updatedAt': now,
-    }, SetOptions(merge: true));
+    final orderRef = _db.collection('orders').doc(orderId);
+
+    String refundUid = '';
+    int refundAmount = 0;
+    String destLabel = 'tujuan';
+
+    await _db.runTransaction<void>((tx) async {
+      final snap = await tx.get(orderRef);
+      if (!snap.exists) return;
+      final data = snap.data() ?? {};
+      final status = (data['status'] ?? '').toString();
+      if (status == 'completed' || status == 'cancelled') return;
+
+      final bool charged = data['walletCharged'] == true;
+      final bool refunded = data['walletRefunded'] == true;
+      final int fare = (data['fareAmount'] as num?)?.toInt() ?? 0;
+      final String pUid = (data['passengerId'] ?? '').toString().trim();
+      final String payMethod = (data['paymentMethod'] ?? '').toString().toLowerCase();
+      destLabel = (data['destinationAddress'] ?? 'tujuan').toString();
+
+      final bool shouldRefund =
+          charged &&
+          !refunded &&
+          fare > 0 &&
+          pUid.isNotEmpty &&
+          (payMethod.contains('gaspay') || payMethod.contains('wallet'));
+
+      DocumentReference<Map<String, dynamic>>? walletRef;
+      int curBal = 0;
+      if (shouldRefund) {
+        walletRef = _db.collection('wallets').doc(pUid);
+        final wSnap = await tx.get(walletRef);
+        curBal = (wSnap.data()?['balance'] as num?)?.toInt() ?? 0;
+      }
+
+      tx.set(
+        orderRef,
+        {
+          'status': 'cancelled',
+          'offeredDriverId': null,
+          if (shouldRefund) 'walletRefunded': true,
+          if (shouldRefund) 'paymentStatus': 'refunded',
+          'updatedAt': now,
+        },
+        SetOptions(merge: true),
+      );
+
+      if (shouldRefund && walletRef != null) {
+        tx.set(
+          walletRef,
+          {
+            'userId': pUid,
+            'balance': curBal + fare,
+            'updatedAt': now,
+          },
+          SetOptions(merge: true),
+        );
+        final txRef = walletRef.collection('transactions').doc();
+        tx.set(txRef, {
+          'transactionId': txRef.id,
+          'walletId': pUid,
+          'type': 'refund',
+          'amount': fare,
+          'description': 'Pengembalian dana pembatalan antar ke $destLabel',
+          'relatedOrderId': orderId,
+          'createdAt': now,
+        });
+        refundUid = pUid;
+        refundAmount = fare;
+      }
+    });
+
+    if (refundUid.isNotEmpty && refundAmount > 0) {
+      await NotificationService.addNotification(
+        uid: refundUid,
+        title: 'Dana GasPay Dikembalikan',
+        body:
+            'Pesanan antar ke $destLabel dibatalkan. Saldo Rp ${WalletService.formatRupiah(refundAmount)} telah dikembalikan ke dompet GasPay Anda.',
+        type: 'topup',
+        amount: refundAmount,
+        relatedId: orderId,
+      );
+      return true;
+    }
+    return false;
   }
 }

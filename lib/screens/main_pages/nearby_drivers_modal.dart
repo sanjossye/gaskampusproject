@@ -1,7 +1,13 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import '../../models/user_model.dart';
 import '../../services/map_route_service.dart';
+import '../../services/ride_dispatch_service.dart';
+import '../../services/zone_service.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kPrimaryDeep = Color(0xFF8DBF1A);
@@ -34,10 +40,13 @@ class _NearbyDriversSheet extends StatefulWidget {
 class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
     with SingleTickerProviderStateMixin {
   late AnimationController _radarCtrl;
+  final MapController _mapController = MapController();
+  bool _isMapReady = false;
   bool _isSearching = true;
   String _searchStatusText = 'Mendeteksi sinyal GPS mahasiswa di Medan...';
   Timer? _statusTimer;
   Timer? _completeTimer;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _driversSub;
 
   LatLng _studentPos =
       MapRouteService.lastKnownDriverGps?.position ??
@@ -45,57 +54,7 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
   String _studentStreet = 'Area Kampus USU Medan';
 
   int _selectedDriverIndex = 0;
-
-  final List<Map<String, dynamic>> _drivers = [
-    {
-      'name': 'Budi Santoso',
-      'role': 'Driver Mahasiswa · FMIPA USU',
-      'bike': 'Honda Vario 125',
-      'plat': 'BK 1234 GKS',
-      'rating': '4.9',
-      'trips': '120 trip',
-      'zone': 'Zona B · Fak. Teknik & Fasilkom USU',
-      'locationName': 'Fakultas Teknik USU',
-      'latLng': const LatLng(3.5612, 98.6540),
-      'color': const Color(0xFFC0F637),
-    },
-    {
-      'name': 'Siti Aminah',
-      'role': 'Driver Mahasiswa · FEB USU',
-      'bike': 'Yamaha Fazzio',
-      'plat': 'BK 4567 KMP',
-      'rating': '5.0',
-      'trips': '98 trip',
-      'zone': 'Zona A · Biro Rektor & Pintu 1 USU',
-      'locationName': 'Biro Rektor USU',
-      'latLng': const LatLng(3.5655, 98.6565),
-      'color': const Color(0xFF54A0FF),
-    },
-    {
-      'name': 'Agus Prabowo',
-      'role': 'Driver Umum · Mitra Reguler',
-      'bike': 'Honda Beat',
-      'plat': 'BK 5678 UMM',
-      'rating': '4.8',
-      'trips': '512 trip',
-      'zone': 'Zona C · Perpus Pusat & Pintu 4 USU',
-      'locationName': 'Perpustakaan Pusat USU',
-      'latLng': const LatLng(3.5635, 98.6580),
-      'color': const Color(0xFFFF9F43),
-    },
-    {
-      'name': 'Rizky Pratama',
-      'role': 'Driver Umum · Mitra Reguler',
-      'bike': 'Honda Beat Street',
-      'plat': 'BK 9012 UMM',
-      'rating': '4.8',
-      'trips': '310 trip',
-      'zone': 'Zona D · Padang Bulan & Dr. Mansyur',
-      'locationName': 'Jl. Dr. Mansyur Medan',
-      'latLng': const LatLng(3.5565, 98.6522),
-      'color': const Color(0xFFA78BFA),
-    },
-  ];
+  List<Map<String, dynamic>> _drivers = [];
 
   @override
   void initState() {
@@ -106,7 +65,78 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
     )..repeat();
 
     _initStudentGps();
+    _listenOnlineDrivers();
     _startSearchProcess();
+  }
+
+  void _listenOnlineDrivers() {
+    _driversSub?.cancel();
+    _driversSub = FirebaseFirestore.instance
+        .collection('users')
+        .where('isOnline', isEqualTo: true)
+        .snapshots()
+        .listen((snap) {
+          if (!mounted) return;
+          final live = <Map<String, dynamic>>[];
+          for (final doc in snap.docs) {
+            final data = doc.data();
+            final role = (data['role'] ?? '').toString();
+            if (role != 'driver_kampus' && role != 'driver_umum') continue;
+            if (!UserModel.canDriverTakeOrders(data)) continue;
+            if (!RideDispatchService.isDriverPresenceFresh(data)) continue;
+
+            final profile =
+                (data['driverProfile'] as Map<String, dynamic>?) ?? {};
+            final dLat = (data['lastLat'] as num?)?.toDouble();
+            final dLng = (data['lastLng'] as num?)?.toDouble();
+            final pos = (dLat != null && dLng != null)
+                ? LatLng(dLat, dLng)
+                : MapRouteService.defaultKampusCenter;
+            final isMhs = role == 'driver_kampus';
+            final ratingVal = (data['rating'] as num?)?.toDouble() ?? 5.0;
+            final trips = (data['totalTrips'] as num?)?.toInt() ?? 0;
+
+            live.add({
+              'uid': doc.id,
+              'name': (data['name'] ?? 'Driver GasKampus').toString(),
+              'role': isMhs
+                  ? 'Driver Mahasiswa · ${facultyDisplayName(data['facultas']?.toString())}'
+                  : 'Driver Umum · Mitra Reguler',
+              'bike': (data['vehicleBrand'] ??
+                      profile['vehicleBrand'] ??
+                      'Motor Kampus')
+                  .toString(),
+              'plat': (data['vehiclePlate'] ?? profile['vehiclePlate'] ?? '-')
+                  .toString(),
+              'rating': (ratingVal > 0 ? ratingVal : 5.0).toStringAsFixed(1),
+              'trips': '$trips trip',
+              'locationName': 'Gedung Biro Rektor USU',
+              'latLng': pos,
+              'color': isMhs
+                  ? const Color(0xFFC0F637)
+                  : const Color(0xFFFF9F43),
+            });
+          }
+
+          live.sort((a, b) {
+            final da = MapRouteService.distanceInMeters(
+              _studentPos,
+              a['latLng'] as LatLng,
+            );
+            final db = MapRouteService.distanceInMeters(
+              _studentPos,
+              b['latLng'] as LatLng,
+            );
+            return da.compareTo(db);
+          });
+
+          setState(() {
+            _drivers = live;
+            if (_selectedDriverIndex >= _drivers.length) {
+              _selectedDriverIndex = 0;
+            }
+          });
+        });
   }
 
   Future<void> _initStudentGps() async {
@@ -117,13 +147,25 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
     setState(() {
       _studentPos = gps.position;
     });
+    if (_isMapReady) {
+      try {
+        _mapController.move(gps.position, 15.0);
+      } catch (_) {}
+    }
     final addr = await MapRouteService.reverseGeocodePosition(gps.position);
     if (!mounted) return;
     setState(() => _studentStreet = addr);
   }
 
   void _selectDriver(int index) {
+    if (index < 0 || index >= _drivers.length) return;
     setState(() => _selectedDriverIndex = index);
+    final pos = _drivers[index]['latLng'] as LatLng;
+    if (_isMapReady) {
+      try {
+        _mapController.move(pos, 15.8);
+      } catch (_) {}
+    }
   }
 
   void _startSearchProcess() {
@@ -155,7 +197,9 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
 
   @override
   void dispose() {
+    _driversSub?.cancel();
     _radarCtrl.dispose();
+    _mapController.dispose();
     _statusTimer?.cancel();
     _completeTimer?.cancel();
     super.dispose();
@@ -401,7 +445,67 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
       children: [
-        // Info Bar Radar Driver Aktif (Tanpa Peta)
+        // Peta Live Posisi Mahasiswa & Driver Aktif
+        ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: SizedBox(
+            height: 210,
+            width: double.infinity,
+            child: GasKampusLiveMap(
+              mapController: _mapController,
+              mapStyle: isDark ? GasMapStyle.dark : GasMapStyle.street,
+              initialCenter: _studentPos,
+              initialZoom: 14.8,
+              onMapReady: () => _isMapReady = true,
+              markers: [
+                MapRouteService.buildPlacePinMarker(
+                  point: _studentPos,
+                  label: 'Lokasimu',
+                  color: const Color(0xFF16A34A),
+                  icon: Icons.my_location_rounded,
+                ),
+                ...List.generate(_drivers.length, (i) {
+                  final d = _drivers[i];
+                  final pos = d['latLng'] as LatLng;
+                  final isSel = i == _selectedDriverIndex;
+                  return Marker(
+                    point: pos,
+                    width: 44,
+                    height: 44,
+                    child: GestureDetector(
+                      onTap: () => _selectDriver(i),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: isSel ? kPrimary : const Color(0xFF1D2210),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: isSel ? Colors.black : kPrimary,
+                            width: 2.2,
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Colors.black38,
+                              blurRadius: 6,
+                              offset: Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Icon(
+                          Icons.two_wheeler_rounded,
+                          size: 20,
+                          color: isSel ? Colors.black : kPrimary,
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Info Bar Radar Driver Aktif Live
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
@@ -413,7 +517,7 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
             children: [
               Container(
                 padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
+                decoration: const BoxDecoration(
                   color: kPrimary,
                   shape: BoxShape.circle,
                 ),
@@ -429,7 +533,9 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '${_drivers.length} Driver Kampus Aktif Terdeteksi',
+                      _drivers.isEmpty
+                          ? 'Belum Ada Driver Aktif Online'
+                          : '${_drivers.length} Driver Aktif Online Terdeteksi',
                       style: TextStyle(
                         color: tp,
                         fontSize: 13,
@@ -438,7 +544,9 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Pilih salah satu driver aktif di bawah untuk memesan langsung.',
+                      _drivers.isEmpty
+                          ? 'Driver yang sudah disetujui Admin & menyalakan Mode Siap Narik akan tampil otomatis di peta.'
+                          : 'Pilih salah satu driver aktif di bawah untuk memesan langsung.',
                       style: TextStyle(
                         color: ts,
                         fontSize: 11.5,
@@ -474,32 +582,60 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
 
         const SizedBox(height: 14),
 
-        // Daftar Driver Terdekat
-        ...List.generate(_drivers.length, (i) {
-          final d = _drivers[i];
-          final isSelected = i == _selectedDriverIndex;
-          final metrics = MapRouteService.estimateMetricsFromDevice(
-            _studentPos,
-            d['locationName'] as String,
-          );
-          final km = (metrics['distanceKm'] as double).toStringAsFixed(1);
-          final eta = metrics['etaMinutes'] as int;
-
-          return GestureDetector(
-            onTap: () => _selectDriver(i),
-            child: _buildDriverCard(
-              driver: d,
-              distanceLabel: '$km km',
-              etaLabel: '~$eta mnt',
-              isSelected: isSelected,
-              tp: tp,
-              ts: ts,
-              cardBg: cardBg,
-              border: border,
-              isDark: isDark,
+        if (_drivers.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            child: SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.pop(context);
+                  widget.onOrderWithDriver?.call({
+                    'locationName': 'Gedung Biro Rektor USU',
+                  });
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: kPrimary,
+                  foregroundColor: kTextOnPrimary,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                  shape: const StadiumBorder(),
+                ),
+                icon: const Icon(Icons.two_wheeler_rounded, size: 18),
+                label: const Text(
+                  'Tetap Pesan Antar Sekarang',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
             ),
-          );
-        }),
+          )
+        else
+          ...List.generate(_drivers.length, (i) {
+            final d = _drivers[i];
+            final isSelected = i == _selectedDriverIndex;
+            final distKm =
+                MapRouteService.distanceInMeters(
+                  _studentPos,
+                  d['latLng'] as LatLng,
+                ) /
+                1000.0;
+            final eta = math.max(1, ((distKm / 24.0) * 60.0).ceil());
+
+            return GestureDetector(
+              onTap: () => _selectDriver(i),
+              child: _buildDriverCard(
+                driver: d,
+                distanceLabel: '${distKm.toStringAsFixed(1)} km',
+                etaLabel: '~$eta mnt',
+                isSelected: isSelected,
+                tp: tp,
+                ts: ts,
+                cardBg: cardBg,
+                border: border,
+                isDark: isDark,
+              ),
+            );
+          }),
       ],
     );
   }

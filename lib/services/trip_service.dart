@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../models/user_model.dart';
@@ -185,150 +186,205 @@ class TripService {
     required String paymentMethod,
     String? passengerId,
   }) async {
-    final now = DateTime.now().toIso8601String();
+    final now = DateTime.now();
+    final nowIso = now.toIso8601String();
+    final todayKey = WalletService.todayDateKey(now);
 
-    // Kalkulasi bagi hasil (Driver Umum = 15% komisi platform)
-    final double commissionRate = 0.15;
-    final int commission = (fareAmount * commissionRate).round();
-    final int netEarnings = fareAmount - commission;
-
-    final batch = _db.batch();
-
-    // 1. Update Order ke Completed
     final orderRef = _db.collection('orders').doc(orderId);
-    batch.set(
-      orderRef,
-      {
-        'orderId': orderId,
-        'driverId': driverId,
-        'status': 'completed',
-        'completedAt': now,
-        'fareAmount': fareAmount,
-        'commissionAmount': commission,
-        'netEarnings': netEarnings,
-        'paymentMethod': paymentMethod,
-        'fareBreakdown': {
-          'totalFare': fareAmount,
-          'platformCommission': commission,
-          'driverNetEarnings': netEarnings,
-          'matchTier': 3,
-          'tierLabel': 'Tier 3 · Mitra Umum (100% Normal)',
-        },
-        'updatedAt': now,
-      },
-      SetOptions(merge: true),
-    );
-
-    // 2. Update Driver: selesaikan order, tambah total trip, update rating
     final driverRef = _db.collection('users').doc(driverId);
-    batch.set(
-      driverRef,
-      {
-        'activeOrderId': null,
-        'totalTrips': FieldValue.increment(1),
-        'todayEarnings': FieldValue.increment(netEarnings),
-        'updatedAt': now,
-      },
-      SetOptions(merge: true),
-    );
-
-    // 3. Eksekusi Saldo Dompet Driver (wallets/{driverId})
     final driverWalletRef = _db.collection('wallets').doc(driverId);
-    final isCash = paymentMethod.toLowerCase() == 'cash' ||
-        paymentMethod.toLowerCase() == 'tunai';
 
-    if (isCash) {
-      // Pembayaran TUNAI:
-      // Penumpang bayar tunai ke driver, komisi 15% platform dipotong dari saldo GasPay driver.
-      batch.set(
-        driverWalletRef,
+    String resolvedPassengerId = (passengerId ?? '').trim();
+    bool didSettleNow = false;
+
+    final settlement = await _db.runTransaction<DriverSettlement>((tx) async {
+      final orderSnap = await tx.get(orderRef);
+      final orderData = orderSnap.data() ?? <String, dynamic>{};
+
+      final int effectiveFare =
+          (orderData['fareAmount'] as num?)?.toInt() ?? fareAmount;
+      final String effectivePayment =
+          (orderData['paymentMethod'] ?? paymentMethod).toString();
+      if (resolvedPassengerId.isEmpty) {
+        resolvedPassengerId = (orderData['passengerId'] ?? '').toString().trim();
+      }
+
+      final driverSnap = await tx.get(driverRef);
+      final driverData = driverSnap.data() ?? <String, dynamic>{};
+      final String driverRole =
+          (driverData['role'] ?? 'driver_umum').toString();
+
+      final DriverSettlement calc = WalletService.calculateDriverSettlement(
+        fareAmount: effectiveFare,
+        driverRole: driverRole,
+        paymentMethod: effectivePayment,
+      );
+
+      final bool alreadySettled = orderData['walletSettled'] == true;
+      final bool alreadyCharged = orderData['walletCharged'] == true;
+
+      final driverWalletSnap = await tx.get(driverWalletRef);
+      final int curDriverBal =
+          (driverWalletSnap.data()?['balance'] as num?)?.toInt() ?? 0;
+
+      DocumentReference<Map<String, dynamic>>? passengerWalletRef;
+      int curPassengerBal = 0;
+      final bool shouldChargePassengerNow =
+          !alreadySettled &&
+          !alreadyCharged &&
+          calc.isGasPay &&
+          resolvedPassengerId.isNotEmpty &&
+          effectiveFare > 0;
+      if (shouldChargePassengerNow) {
+        passengerWalletRef = _db.collection('wallets').doc(resolvedPassengerId);
+        final pSnap = await tx.get(passengerWalletRef);
+        curPassengerBal = (pSnap.data()?['balance'] as num?)?.toInt() ?? 0;
+      }
+
+      // 1. Update Order ke Completed (idempoten)
+      tx.set(
+        orderRef,
         {
-          'balance': FieldValue.increment(-commission),
-          'updatedAt': now,
+          'orderId': orderId,
+          'driverId': driverId,
+          'status': 'completed',
+          'paymentStatus': 'paid',
+          'walletCharged': true,
+          'walletSettled': true,
+          'completedAt': nowIso,
+          'fareAmount': effectiveFare,
+          'commissionAmount': calc.commission,
+          'netEarnings': calc.netEarnings,
+          'paymentMethod': effectivePayment,
+          'fareBreakdown': {
+            'totalFare': effectiveFare,
+            'platformCommission': calc.commission,
+            'driverNetEarnings': calc.netEarnings,
+            'matchTier': driverRole == 'driver_umum' ? 3 : 1,
+            'tierLabel': driverRole == 'driver_umum'
+                ? 'Tier 3 · Mitra Umum'
+                : 'Tier 1 · Driver Mahasiswa',
+          },
+          'updatedAt': nowIso,
         },
         SetOptions(merge: true),
       );
 
-      // Catat mutasi komisi debit di subkoleksi transactions
-      final txRef = driverWalletRef.collection('transactions').doc();
-      batch.set(txRef, {
-        'transactionId': txRef.id,
-        'walletId': driverId,
-        'type': 'commission',
-        'amount': commission,
-        'description':
-            'Potongan komisi platform 15% order tunai #$orderId (Tarif Rp $fareAmount)',
-        'relatedOrderId': orderId,
-        'createdAt': now,
-      });
-    } else {
-      // Pembayaran GASPAY / QRIS:
-      // Pendapatan bersih (85%) dikreditkan ke saldo GasPay driver.
-      batch.set(
-        driverWalletRef,
-        {
-          'balance': FieldValue.increment(netEarnings),
-          'updatedAt': now,
-        },
-        SetOptions(merge: true),
-      );
+      // 2. Update driver & dompet (hanya jika belum pernah diselesaikan)
+      if (!alreadySettled) {
+        didSettleNow = true;
 
-      // Catat mutasi pendapatan kredit di subkoleksi transactions
-      final txRef = driverWalletRef.collection('transactions').doc();
-      batch.set(txRef, {
-        'transactionId': txRef.id,
-        'walletId': driverId,
-        'type': 'earning',
-        'amount': netEarnings,
-        'description':
-            'Pendapatan bersih trip GasPay #$orderId (Tarif Rp $fareAmount - Komisi Rp $commission)',
-        'relatedOrderId': orderId,
-        'createdAt': now,
-      });
+        final prevTodayDate = (driverData['todayEarningsDate'] ?? '').toString();
+        final prevTodayEarnings = prevTodayDate == todayKey
+            ? ((driverData['todayEarnings'] as num?)?.toInt() ?? 0)
+            : 0;
 
-      // Potong saldo penumpang jika ada passengerId
-      if (passengerId != null && passengerId.isNotEmpty) {
-        final passengerWalletRef = _db.collection('wallets').doc(passengerId);
-        batch.set(
-          passengerWalletRef,
+        tx.set(
+          driverRef,
           {
-            'balance': FieldValue.increment(-fareAmount),
-            'updatedAt': now,
+            'activeOrderId': null,
+            'totalTrips': FieldValue.increment(1),
+            'todayEarnings': prevTodayEarnings + calc.netEarnings,
+            'todayEarningsDate': todayKey,
+            'updatedAt': nowIso,
           },
           SetOptions(merge: true),
         );
 
-        final ptxRef = passengerWalletRef.collection('transactions').doc();
-        batch.set(ptxRef, {
-          'transactionId': ptxRef.id,
-          'walletId': passengerId,
-          'type': 'payment',
-          'amount': fareAmount,
-          'description': 'Pembayaran ojek kampus trip #$orderId',
-          'relatedOrderId': orderId,
-          'createdAt': now,
-        });
+        tx.set(
+          driverWalletRef,
+          {
+            'userId': driverId,
+            'balance': curDriverBal + calc.driverWalletDelta,
+            'updatedAt': nowIso,
+          },
+          SetOptions(merge: true),
+        );
+
+        if (effectiveFare > 0) {
+          final pct = (calc.commissionRate * 100).round();
+          final txRef = driverWalletRef.collection('transactions').doc();
+          if (calc.isCash) {
+            tx.set(txRef, {
+              'transactionId': txRef.id,
+              'walletId': driverId,
+              'type': 'commission',
+              'amount': calc.commission,
+              'description':
+                  'Potongan komisi platform $pct% order tunai #$orderId (Tarif Rp ${WalletService.formatRupiah(effectiveFare)})',
+              'relatedOrderId': orderId,
+              'createdAt': nowIso,
+            });
+          } else {
+            tx.set(txRef, {
+              'transactionId': txRef.id,
+              'walletId': driverId,
+              'type': 'earning',
+              'amount': calc.netEarnings,
+              'description':
+                  'Pendapatan bersih trip $effectivePayment #$orderId (Tarif Rp ${WalletService.formatRupiah(effectiveFare)} - Komisi Rp ${WalletService.formatRupiah(calc.commission)})',
+              'relatedOrderId': orderId,
+              'createdAt': nowIso,
+            });
+          }
+        }
+
+        if (shouldChargePassengerNow && passengerWalletRef != null) {
+          tx.set(
+            passengerWalletRef,
+            {
+              'userId': resolvedPassengerId,
+              'balance': math.max(0, curPassengerBal - effectiveFare),
+              'updatedAt': nowIso,
+            },
+            SetOptions(merge: true),
+          );
+          final ptxRef = passengerWalletRef.collection('transactions').doc();
+          tx.set(ptxRef, {
+            'transactionId': ptxRef.id,
+            'walletId': resolvedPassengerId,
+            'type': 'payment',
+            'amount': effectiveFare,
+            'description': 'Pembayaran ojek kampus trip #$orderId',
+            'relatedOrderId': orderId,
+            'createdAt': nowIso,
+          });
+        }
+      } else {
+        tx.set(
+          driverRef,
+          {
+            'activeOrderId': null,
+            'updatedAt': nowIso,
+          },
+          SetOptions(merge: true),
+        );
       }
+
+      return calc;
+    });
+
+    if (didSettleNow) {
+      final pct = (settlement.commissionRate * 100).round();
+      await NotificationService.addNotification(
+        uid: driverId,
+        title: settlement.isCash
+            ? 'Perjalanan Tunai Selesai'
+            : 'Pendapatan Trip Masuk!',
+        body: settlement.isCash
+            ? 'Order #$orderId selesai (Tunai Rp ${WalletService.formatRupiah(settlement.fareAmount)}). Komisi platform $pct% sebesar Rp ${WalletService.formatRupiah(settlement.commission)} dipotong dari saldo GasPay.'
+            : 'Order #$orderId selesai via $paymentMethod. Pendapatan bersih Rp ${WalletService.formatRupiah(settlement.netEarnings)} telah masuk ke saldo GasPay Anda.',
+        type: 'earning',
+        amount: settlement.netEarnings,
+        relatedId: orderId,
+      );
     }
 
-    await batch.commit();
-
-    await NotificationService.addNotification(
-      uid: driverId,
-      title: isCash ? 'Perjalanan Tunai Selesai' : 'Pendapatan Trip Masuk!',
-      body: isCash
-          ? 'Order #$orderId selesai (Tunai Rp ${WalletService.formatRupiah(fareAmount)}). Komisi platform 15% sebesar Rp ${WalletService.formatRupiah(commission)} dipotong dari saldo GasPay.'
-          : 'Order #$orderId selesai via $paymentMethod. Pendapatan bersih Rp ${WalletService.formatRupiah(netEarnings)} telah masuk ke saldo GasPay Anda.',
-      type: 'earning',
-      amount: netEarnings,
-      relatedId: orderId,
-    );
-
     return {
-      'totalFare': fareAmount,
-      'commission': commission,
-      'netEarnings': netEarnings,
-      'isCash': isCash,
+      'totalFare': settlement.fareAmount,
+      'commission': settlement.commission,
+      'netEarnings': settlement.netEarnings,
+      'isCash': settlement.isCash,
     };
   }
 

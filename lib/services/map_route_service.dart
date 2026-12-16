@@ -14,23 +14,29 @@ import 'package:gas_kampusapp/services/zone_service.dart';
 
 enum GasMapStyle {
   street('Jalan', Icons.map_outlined),
-  dark('Terrain', Icons.terrain_outlined),
+  dark('Gelap', Icons.dark_mode_outlined),
   satellite('Satelit', Icons.satellite_alt_outlined);
 
   final String label;
   final IconData icon;
   const GasMapStyle(this.label, this.icon);
 
+  /// Gunakan tile server dengan header CORS (`Access-Control-Allow-Origin: *`)
+  /// agar peta tampil tajam dan lancar di Chrome Web (CanvasKit) maupun Android/iOS.
   String get urlTemplate {
     switch (this) {
       case GasMapStyle.street:
-        return 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
+        return 'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
       case GasMapStyle.dark:
-        return 'https://mt1.google.com/vt/lyrs=p&x={x}&y={y}&z={z}';
+        return 'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
       case GasMapStyle.satellite:
-        return 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}';
+        return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
     }
   }
+
+  /// Fallback tile OpenStreetMap resmi (CORS-enabled) jika server utama lambat/gagal.
+  String get fallbackUrlTemplate =>
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 }
 
 // ── Value objects dikembalikan oleh MapRouteService ──────────────────────────
@@ -612,14 +618,16 @@ class MapRouteService {
     return (brng * 180.0 / math.pi + 360.0) % 360.0;
   }
 
-  /// Sync posisi terkini driver ke Cloud Firestore (`driver_locations/{driverId}`)
+  /// Sync posisi terkini driver ke Cloud Firestore (`driver_locations/{driverId}`,
+  /// `users/{driverId}`, serta `orders/{activeOrderId}` jika sedang membawa pesanan).
   static Future<void> syncDriverLocation({
     required String driverId,
     required LatLng position,
-    required double heading,
+    double heading = 0.0,
     String? activeOrderId,
     bool isOnline = true,
   }) async {
+    final now = DateTime.now().toIso8601String();
     try {
       await FirebaseFirestore.instance
           .collection('driver_locations')
@@ -632,8 +640,32 @@ class MapRouteService {
         'heading': heading,
         'isOnline': isOnline,
         'activeOrderId': activeOrderId,
-        'updatedAt': DateTime.now().toIso8601String(),
+        'updatedAt': now,
       }, SetOptions(merge: true));
+
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(driverId)
+          .set({
+        'lastLat': position.latitude,
+        'lastLng': position.longitude,
+        'lastSeenAt': now,
+        'updatedAt': now,
+      }, SetOptions(merge: true));
+
+      if (activeOrderId != null &&
+          activeOrderId.trim().isNotEmpty &&
+          !activeOrderId.startsWith('order_live_')) {
+        await FirebaseFirestore.instance
+            .collection('orders')
+            .doc(activeOrderId)
+            .set({
+          'driverLat': position.latitude,
+          'driverLng': position.longitude,
+          'driverHeading': heading,
+          'updatedAt': now,
+        }, SetOptions(merge: true));
+      }
     } catch (_) {}
   }
 
@@ -678,21 +710,23 @@ class MapRouteService {
   static Marker buildDriverMotorMarker({
     required LatLng point,
     required double headingDegrees,
-    required Animation<double> pulseAnimation,
+    Animation<double>? pulseAnimation,
   }) {
+    final effectiveAnimation =
+        pulseAnimation ?? const AlwaysStoppedAnimation<double>(1.0);
     return Marker(
       point: point,
       width: 60,
       height: 60,
       child: AnimatedBuilder(
-        animation: pulseAnimation,
+        animation: effectiveAnimation,
         builder: (context, child) {
           return Stack(
             alignment: Alignment.center,
             children: [
               Container(
-                width: 44 * pulseAnimation.value,
-                height: 44 * pulseAnimation.value,
+                width: 44 * effectiveAnimation.value,
+                height: 44 * effectiveAnimation.value,
                 decoration: BoxDecoration(
                   color: const Color(0xFFC0F637).withValues(alpha: 0.28),
                   shape: BoxShape.circle,
@@ -784,7 +818,7 @@ const bool kEnableZoneDebugOverlay = false;
 
 /// Canvas peta interaktif asli berbasis Google Maps Tiles (Jalan / Terrain / Satelit)
 class GasKampusLiveMap extends StatefulWidget {
-  final MapController mapController;
+  final MapController? mapController;
   final GasMapStyle mapStyle;
   final LatLng initialCenter;
   final double initialZoom;
@@ -795,7 +829,7 @@ class GasKampusLiveMap extends StatefulWidget {
 
   const GasKampusLiveMap({
     super.key,
-    required this.mapController,
+    this.mapController,
     required this.mapStyle,
     required this.initialCenter,
     this.initialZoom = 14.5,
@@ -811,16 +845,32 @@ class GasKampusLiveMap extends StatefulWidget {
 
 class _GasKampusLiveMapState extends State<GasKampusLiveMap> {
   late final NetworkTileProvider _tileProvider;
+  MapController? _ownMapController;
   List<CampusZone> _debugZones = const [];
   bool _debugShowZones = true;
+
+  MapController get _effectiveController {
+    if (widget.mapController != null) return widget.mapController!;
+    return _ownMapController ??= MapController();
+  }
 
   @override
   void initState() {
     super.initState();
-    _tileProvider = NetworkTileProvider(silenceExceptions: true);
+    _tileProvider = NetworkTileProvider(
+      headers: kIsWeb ? const {} : const {'User-Agent': 'com.gaskampus.app'},
+      silenceExceptions: true,
+    );
     if (kDebugMode && kEnableZoneDebugOverlay) {
       _loadDebugZones();
     }
+  }
+
+  @override
+  void dispose() {
+    _tileProvider.dispose();
+    _ownMapController?.dispose();
+    super.dispose();
   }
 
   @override
@@ -897,12 +947,15 @@ class _GasKampusLiveMapState extends State<GasKampusLiveMap> {
   @override
   Widget build(BuildContext context) {
     final map = FlutterMap(
-      mapController: widget.mapController,
+      mapController: _effectiveController,
       options: MapOptions(
         initialCenter: widget.initialCenter,
         initialZoom: widget.initialZoom,
         minZoom: 11.0,
         maxZoom: 19.0,
+        backgroundColor: widget.mapStyle == GasMapStyle.dark
+            ? const Color(0xFF141B0D)
+            : const Color(0xFFE9EFE2),
         onMapReady: widget.onMapReady,
         onTap: (widget.onTap != null || (kDebugMode && kEnableZoneDebugOverlay))
             ? (tapPos, point) {
@@ -916,6 +969,7 @@ class _GasKampusLiveMapState extends State<GasKampusLiveMap> {
       children: [
         TileLayer(
           urlTemplate: widget.mapStyle.urlTemplate,
+          fallbackUrl: widget.mapStyle.fallbackUrlTemplate,
           tileProvider: _tileProvider,
           userAgentPackageName: 'com.gaskampus.app',
           maxNativeZoom: 19,

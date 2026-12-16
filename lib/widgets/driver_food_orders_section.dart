@@ -340,38 +340,57 @@ class _DriverFoodOrdersSectionState extends State<DriverFoodOrdersSection> {
                   color: _kPrimary.withValues(alpha: 0.7),
                 ),
               ),
-              child: CheckboxListTile(
-                value: isArrivedChecked,
-                activeColor: const Color(0xFF16A34A),
-                checkColor: Colors.white,
-                controlAffinity: ListTileControlAffinity.leading,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 2,
-                ),
-                title: Text(
-                  'Saya Sudah Sampai',
-                  style: TextStyle(
-                    color: tp,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
+              child: Material(
+                color: Colors.transparent,
+                child: CheckboxListTile(
+                  value: isArrivedChecked,
+                  activeColor: const Color(0xFF16A34A),
+                  checkColor: Colors.white,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
                   ),
+                  title: Text(
+                    'Saya Sudah Sampai',
+                    style: TextStyle(
+                      color: tp,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Centang jika pesanan sudah diserahkan ke pemesan',
+                    style: TextStyle(color: ts, fontSize: 11.5),
+                  ),
+                  onChanged: busy
+                      ? null
+                      : (val) {
+                          if (val != true) return;
+                          setState(() => _checkedIds.add(doc.id));
+                          _runAction(
+                            doc.id,
+                            () async {
+                              await _merchantService
+                                  .confirmFoodArrivedByDriver(doc.id);
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    behavior: SnackBarBehavior.floating,
+                                    backgroundColor: const Color(0xFF16A34A),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    content: const Text(
+                                      'Pesanan GasMakan selesai! Ongkir pengantaran telah dicatat ke dompet GasPay.',
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                          );
+                        },
                 ),
-                subtitle: Text(
-                  'Centang jika pesanan sudah diserahkan ke pemesan',
-                  style: TextStyle(color: ts, fontSize: 11.5),
-                ),
-                onChanged: busy
-                    ? null
-                    : (val) {
-                        if (val != true) return;
-                        setState(() => _checkedIds.add(doc.id));
-                        _runAction(
-                          doc.id,
-                          () => _merchantService
-                              .confirmFoodArrivedByDriver(doc.id),
-                        );
-                      },
               ),
             ),
         ],

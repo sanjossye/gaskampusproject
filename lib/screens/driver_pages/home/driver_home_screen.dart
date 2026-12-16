@@ -11,7 +11,9 @@ import '../../notifications_screen.dart';
 import '../../wallet_screen.dart';
 import '../../../models/user_model.dart';
 import '../../../services/map_route_service.dart';
+import '../../../services/notification_service.dart';
 import '../../../services/ride_dispatch_service.dart';
+import '../../../services/wallet_service.dart';
 import '../../../services/zone_service.dart';
 import '../../../widgets/driver_food_orders_section.dart';
 import '../../../widgets/driver_ride_orders_section.dart';
@@ -37,6 +39,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   String _facultyLabel = 'Universitas Sumatera Utara';
   String _vehicleBrand = 'Motor Kampus';
   String _vehiclePlate = '-';
+  int _walletBalance = 0;
+  int _todayEarnings = 0;
+  int _totalTrips = 0;
+  String? _activeOrderId;
   bool _isVerified = false;
   bool _isActive = true;
   String _verificationStatus = 'pending';
@@ -44,14 +50,13 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   bool _profileLoaded = false;
 
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
   Timer? _presenceTimer;
 
   bool get _canTakeOrders =>
       _isActive && _isVerified && _verificationStatus == 'approved';
   bool get _effectiveOnline => _canTakeOrders && _isWorking;
 
-  // Tanpa orderan dummy: semua orderan antar & makan berasal real-time dari Firestore.
-  final List<Map<String, dynamic>> _activeOrders = [];
   LatLng _driverGps = MapRouteService.lastKnownDriverGps?.position ??
       MapRouteService.defaultDriverSpawn;
   StreamSubscription<DriverGpsResult>? _gpsSub;
@@ -84,6 +89,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       final note = (data['verificationNote'] ?? '').toString().trim();
       final canDrive = active && verified && status == 'approved';
       final rawFaculty = (data['facultas'] ?? '').toString().trim();
+      final todayKey = WalletService.todayDateKey();
+      final storedDate = (data['todayEarningsDate'] ?? '').toString();
+      final rawToday = (data['todayEarnings'] as num?)?.toInt() ?? 0;
+      final resolvedToday =
+          storedDate.isEmpty || storedDate == todayKey ? rawToday : 0;
+      final activeOrderRaw = (data['activeOrderId'] ?? '').toString().trim();
 
       setState(() {
         _profileLoaded = true;
@@ -97,6 +108,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         _vehiclePlate =
             (data['vehiclePlate'] ?? profile['vehiclePlate'] ?? _vehiclePlate)
                 .toString();
+        _totalTrips =
+            (data['totalTrips'] as num?)?.toInt() ??
+            (profile['totalTrips'] as num?)?.toInt() ??
+            _totalTrips;
+        _todayEarnings = resolvedToday;
+        _activeOrderId = activeOrderRaw.isEmpty ? null : activeOrderRaw;
         _isVerified = verified;
         _isActive = active;
         _verificationStatus = status;
@@ -108,6 +125,18 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         }
       });
       _syncPresence();
+    });
+
+    _walletSub = FirebaseFirestore.instance
+        .collection('wallets')
+        .doc(user.uid)
+        .snapshots()
+        .listen((doc) {
+      if (!doc.exists || !mounted) return;
+      final data = doc.data() ?? {};
+      setState(() {
+        _walletBalance = (data['balance'] as num?)?.toInt() ?? _walletBalance;
+      });
     });
   }
 
@@ -122,6 +151,14 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       vehicleBrand: _vehicleBrand,
       vehiclePlate: _vehiclePlate,
     );
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null && _activeOrderId != null && _activeOrderId!.isNotEmpty) {
+      await MapRouteService.syncDriverLocation(
+        driverId: uid,
+        position: _driverGps,
+        activeOrderId: _activeOrderId,
+      );
+    }
   }
 
   Future<void> _updateOnlineStatus(bool val) async {
@@ -232,6 +269,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   void dispose() {
     _presenceTimer?.cancel();
     _userSub?.cancel();
+    _walletSub?.cancel();
     _gpsSub?.cancel();
     _dispatch.syncDriverPresence(
       isOnline: false,
@@ -286,7 +324,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           ],
         ),
         child: InkWell(
-          onTap: () {},
+          onTap: () => _showCampusRadarModal(isDark),
           borderRadius: BorderRadius.circular(14),
           child: const Center(
             child: Icon(Icons.map_rounded, color: kPrimary, size: 28),
@@ -349,7 +387,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             ),
             _buildEarningsCard(isDark),
             _buildScheduleCard(isDark),
-            _buildOrdersSection(isDark),
           ],
         ),
       ),
@@ -475,25 +512,66 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (context) => const NotificationsScreen()),
+                  StreamBuilder<int>(
+                    stream: FirebaseAuth.instance.currentUser?.uid != null
+                        ? NotificationService.streamUnreadCount(
+                            FirebaseAuth.instance.currentUser!.uid,
+                          )
+                        : const Stream<int>.empty(),
+                    builder: (context, notifSnap) {
+                      final unread = notifSnap.data ?? 0;
+                      return GestureDetector(
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => const NotificationsScreen(),
+                            ),
+                          );
+                        },
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: cardBg,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.05),
+                                    blurRadius: 4,
+                                    offset: const Offset(0, 2),
+                                  ),
+                                ],
+                              ),
+                              child: Icon(
+                                Icons.notifications_outlined,
+                                color: textColorSecondary,
+                              ),
+                            ),
+                            if (unread > 0)
+                              Positioned(
+                                right: 2,
+                                top: 2,
+                                child: Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: BoxDecoration(
+                                    color: kPrimary,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: cardBg,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       );
                     },
-                    child: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: cardBg,
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 4, offset: const Offset(0, 2))
-                        ],
-                      ),
-                      child: Icon(Icons.notifications_outlined, color: textColorSecondary),
-                    ),
                   ),
                 ],
               ),
@@ -735,7 +813,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'PENDAPATAN HARI INI',
+                    'SALDO DOMPET GASPAY',
                     style: TextStyle(
                       color: Colors.grey,
                       fontSize: 12,
@@ -744,56 +822,89 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      const Text(
-                        'Rp',
-                        style: TextStyle(color: Colors.grey, fontSize: 14, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '125.500',
-                        style: TextStyle(
-                          color: kPrimary,
-                          fontSize: 32,
-                          fontWeight: FontWeight.w900,
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        const Text(
+                          'Rp',
+                          style: TextStyle(
+                            color: Colors.grey,
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 4),
+                        Text(
+                          WalletService.formatRupiah(_walletBalance),
+                          style: const TextStyle(
+                            color: kPrimary,
+                            fontSize: 32,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 16),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
                         decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.1),
+                          color: Colors.white.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(Icons.trending_up, color: kPrimary, size: 14),
+                            const Icon(
+                              Icons.trending_up,
+                              color: kPrimary,
+                              size: 14,
+                            ),
                             const SizedBox(width: 4),
-                            const Text('+12% vs Kemarin',
-                                style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                            Text(
+                              'Hari ini: +Rp ${WalletService.formatRupiah(_todayEarnings)}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
                         decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.1),
+                          color: Colors.white.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             const Icon(Icons.moped, color: kPrimary, size: 14),
                             const SizedBox(width: 4),
-                            const Text('8 Trip',
-                                style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                            Text(
+                              '$_totalTrips Trip',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -894,164 +1005,118 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     );
   }
 
-  Widget _buildOrdersSection(bool isDark) {
-    if (_activeOrders.isEmpty) return const SizedBox.shrink(); // Hide section if no orders
+  void _showCampusRadarModal(bool isDark) {
+    final mapStyle = isDark ? GasMapStyle.dark : GasMapStyle.street;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: FirebaseFirestore.instance
+              .collection('orders')
+              .where('status', whereIn: ['searching', 'pending'])
+              .snapshots(),
+          builder: (context, snap) {
+            final waitingDocs = snap.data?.docs ?? [];
+            final orderPins = waitingDocs.map((doc) {
+              final d = doc.data();
+              final lat = (d['pickupLat'] as num?)?.toDouble();
+              final lng = (d['pickupLng'] as num?)?.toDouble();
+              final pos = (lat != null && lng != null)
+                  ? LatLng(lat, lng)
+                  : MapRouteService.resolveCoordinate(
+                      (d['originAddress'] ?? '').toString(),
+                    );
+              return MapRouteService.buildPlacePinMarker(
+                point: pos,
+                label: (d['passengerName'] ?? 'Order').toString(),
+                color: Colors.orange,
+                icon: Icons.person_pin_circle_rounded,
+              );
+            }).toList();
 
-    final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.bolt, color: kPrimary, size: 20),
-              const SizedBox(width: 8),
-              Text('Order',
-                  style: TextStyle(color: textColorPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
-            ],
-          ),
-          const SizedBox(height: 16),
-          ...List.generate(_activeOrders.length, (index) {
-            final order = _activeOrders[index];
             return Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: _buildOrderCard(
-                isDark: isDark,
-                name: order['name'],
-                desc: 'Student Customer',
-                price: order['price'],
-                from: order['from'],
-                to: order['to'],
-                isPrimary: order['isPrimary'],
-                onDelete: () {
-                  setState(() {
-                    _activeOrders.removeAt(index);
-                  });
-                },
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.grey.withValues(alpha: 0.4),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.radar_rounded, color: kPrimary, size: 22),
+                          SizedBox(width: 8),
+                          Text(
+                            'Peta Radar Kampus USU',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    '${waitingDocs.length} order aktif menunggu di sekitar USU · Posisi GPS Anda aktif.',
+                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                  ),
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: SizedBox(
+                      height: 280,
+                      width: double.infinity,
+                      child: GasKampusLiveMap(
+                        mapStyle: mapStyle,
+                        initialCenter: _driverGps,
+                        initialZoom: 14.6,
+                        markers: [
+                          ...orderPins,
+                          MapRouteService.buildDriverMotorMarker(
+                            point: _driverGps,
+                            headingDegrees: 0,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             );
-          }),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildOrderCard({
-    required bool isDark,
-    required String name,
-    required String desc,
-    required String price,
-    required String from,
-    required String to,
-    required bool isPrimary,
-    required VoidCallback onDelete,
-  }) {
-    final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
-    final borderColor = isDark ? const Color(0xFF334110) : const Color(0xFFE2E8F0);
-    final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: borderColor),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: kPrimary.withOpacity(0.1),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(Icons.person, color: kPrimary, size: 24),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  name,
-                  style: TextStyle(color: textColorPrimary, fontSize: 15, fontWeight: FontWeight.bold),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  price,
-                  style: const TextStyle(color: kPrimary, fontSize: 14, fontWeight: FontWeight.w900),
-                ),
-                Builder(
-                  builder: (_) {
-                    final metrics = MapRouteService.estimateMetricsFromDevice(_driverGps, from);
-                    final km = (metrics['distanceKm'] as double).toStringAsFixed(1);
-                    return Text(
-                      'Jarak jemput: $km km dari lokasi Anda',
-                      style: const TextStyle(color: Colors.grey, fontSize: 11),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          _buildActionCircle(
-            icon: Icons.remove_red_eye_rounded,
-            color: kPrimary,
-            onTap: () {
-              setState(() => _navIndex = 1); // Langsung ke orders
-            },
-            isDark: isDark,
-          ),
-          const SizedBox(width: 10),
-          _buildActionCircle(
-            icon: Icons.close_rounded,
-            color: Colors.redAccent,
-            onTap: onDelete,
-            isDark: isDark,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildActionCircle({
-    required IconData icon,
-    required Color color,
-    required VoidCallback onTap,
-    required bool isDark,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        width: 42,
-        height: 42,
-        decoration: BoxDecoration(
-          color: color.withOpacity(0.12),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Icon(
-          icon, 
-          color: color, 
-          size: icon == Icons.close_rounded ? 26 : 24, 
-          weight: 900,
+          },
         ),
       ),
     );
   }
 
   Widget _buildLeaderboardSection(bool isDark) {
-    final cardBg = isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9); 
+    final cardBg = isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9);
     final borderColor = isDark ? const Color(0xFF334110) : const Color(0xFFE2E8F0);
     final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    final todayKey = WalletService.todayDateKey();
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 0),
@@ -1063,32 +1128,82 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: borderColor),
           boxShadow: [
-            BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, 4))
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.05),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            ),
           ],
         ),
-        child: Column(
-          children: [
-            Row(
+        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: FirebaseFirestore.instance
+              .collection('users')
+              .where('role', isEqualTo: 'driver_kampus')
+              .snapshots(),
+          builder: (context, snapshot) {
+            final docs = snapshot.data?.docs ?? [];
+            final ranked = docs.map((d) {
+              final data = d.data();
+              final dateKey = (data['todayEarningsDate'] ?? '').toString();
+              final rawToday = (data['todayEarnings'] as num?)?.toInt() ?? 0;
+              final todayVal =
+                  dateKey.isEmpty || dateKey == todayKey ? rawToday : 0;
+              final trips = (data['totalTrips'] as num?)?.toInt() ?? 0;
+              return (
+                uid: d.id,
+                name: (data['name'] ?? 'Driver Mahasiswa').toString(),
+                todayEarnings: todayVal,
+                trips: trips,
+              );
+            }).toList()
+              ..sort((a, b) {
+                final byEarn = b.todayEarnings.compareTo(a.todayEarnings);
+                if (byEarn != 0) return byEarn;
+                return b.trips.compareTo(a.trips);
+              });
+            final top = ranked.take(5).toList();
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.emoji_events_rounded, color: Colors.amber, size: 16),
-                const SizedBox(width: 8),
-                Text(
-                  'Leaderboard Driver Mahasiswa',
-                  style: TextStyle(
-                    color: textColorPrimary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.emoji_events_rounded,
+                      color: Colors.amber,
+                      size: 16,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Leaderboard Driver Mahasiswa (Real-Time)',
+                      style: TextStyle(
+                        color: textColorPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
                 ),
+                const SizedBox(height: 12),
+                if (top.isEmpty)
+                  const Text(
+                    'Belum ada data peringkat driver hari ini.',
+                    style: TextStyle(color: Colors.grey, fontSize: 12),
+                  )
+                else
+                  for (int i = 0; i < top.length; i++) ...[
+                    if (i > 0) const Divider(height: 12),
+                    _buildLeaderboardItem(
+                      i + 1,
+                      '${top[i].name} (${top[i].trips} trip)',
+                      'Rp ${WalletService.formatRupiah(top[i].todayEarnings)}',
+                      isDark,
+                      top[i].uid == myUid,
+                    ),
+                  ],
               ],
-            ),
-            const SizedBox(height: 12),
-            _buildLeaderboardItem(1, 'Rizky Pratama', 'Rp 1.150.000', isDark, false),
-            const Divider(height: 12),
-            _buildLeaderboardItem(2, 'Budi Santoso', 'Rp 1.100.000', isDark, true),
-            const Divider(height: 12),
-            _buildLeaderboardItem(3, 'Andi Wijaya', 'Rp 980.000', isDark, false),
-          ],
+            );
+          },
         ),
       ),
     );

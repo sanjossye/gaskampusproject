@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -34,6 +35,8 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
   bool _isVerified = false;
   bool _canTakeOrders = false;
   String _verificationStatus = 'pending';
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
 
   @override
   void initState() {
@@ -41,11 +44,22 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
     _listenToProfileData();
   }
 
+  @override
+  void dispose() {
+    _userSub?.cancel();
+    _walletSub?.cancel();
+    super.dispose();
+  }
+
   void _listenToProfileData() {
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       // Listen users/{uid}
-      FirebaseFirestore.instance.collection('users').doc(user.uid).snapshots().listen((doc) {
+      _userSub = FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .snapshots()
+          .listen((doc) {
         if (doc.exists && mounted) {
           final data = doc.data() ?? {};
           final profile = (data['driverProfile'] as Map<String, dynamic>?) ?? {};
@@ -72,17 +86,21 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
             _canTakeOrders = UserModel.canDriverTakeOrders(data);
           });
         }
-      });
+      }, onError: (_) {});
 
       // Listen wallets/{uid}
-      FirebaseFirestore.instance.collection('wallets').doc(user.uid).snapshots().listen((doc) {
+      _walletSub = FirebaseFirestore.instance
+          .collection('wallets')
+          .doc(user.uid)
+          .snapshots()
+          .listen((doc) {
         if (doc.exists && mounted) {
           final data = doc.data() ?? {};
           setState(() {
             _walletBalance = (data['balance'] as num?)?.toInt() ?? _walletBalance;
           });
         }
-      });
+      }, onError: (_) {});
     }
   }
 

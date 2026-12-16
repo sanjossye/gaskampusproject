@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -6,7 +7,11 @@ import 'package:latlong2/latlong.dart';
 import '../../services/fare_pricing_service.dart';
 import '../../services/map_route_service.dart';
 import '../../services/notification_service.dart';
+import '../../services/wallet_service.dart';
+import '../../widgets/insufficient_gaspay_sheet.dart';
+import '../payment_success_screen.dart';
 import 'food_order_tracking_screen.dart';
+import 'topup_modal.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kBgDark = Color(0xFF1D2210);
@@ -228,11 +233,24 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
       MapRouteService.lastKnownDriverGps?.position ??
       MapRouteService.defaultKampusCenter;
   String _detectedStreet = 'Kampus USU Medan';
+  int _walletBalance = 0;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
 
   @override
   void initState() {
     super.initState();
     _initGps();
+    _listenWallet();
+  }
+
+  void _listenWallet() {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    _walletSub = WalletService().streamWallet(uid).listen((doc) {
+      if (!mounted) return;
+      final bal = (doc.data()?['balance'] as num?)?.toInt() ?? 0;
+      setState(() => _walletBalance = bal);
+    });
   }
 
   Future<void> _initGps() async {
@@ -297,6 +315,7 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
 
   @override
   void dispose() {
+    _walletSub?.cancel();
     _itemsController.dispose();
     _vendorController.dispose();
     _originController.dispose();
@@ -320,6 +339,27 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
     FocusScope.of(context).unfocus();
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
+    final int calculatedFare = FarePricingService.calculateMotorFare(1.0);
+    final String formattedFare = FarePricingService.formatRupiah(calculatedFare);
+    final paymentCode =
+        _paymentMethods[_selectedPayment]['code'] as String? ?? 'wallet';
+    final bool isGasPay = paymentCode == 'wallet';
+    final bool isCash = paymentCode == 'cash';
+    final String paymentLabel = isGasPay
+        ? 'GasPay'
+        : (isCash ? 'Tunai' : 'QRIS');
+
+    if (isGasPay && _walletBalance < calculatedFare) {
+      await showInsufficientGasPaySheet(
+        context: context,
+        currentBalance: _walletBalance,
+        requiredAmount: calculatedFare,
+        onTopUp: () => showTopUpModal(context),
+        onSwitchToCash: () => setState(() => _selectedPayment = 2),
+      );
+      return;
+    }
+
     setState(() => _loading = true);
 
     final now = DateTime.now();
@@ -333,38 +373,91 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
         ? 'Area Kampus'
         : _destinationController.text.trim();
     final noteText = _noteController.text.trim();
-    final paymentCode =
-        _paymentMethods[_selectedPayment]['code'] as String? ?? 'wallet';
-
-    final int calculatedFare = FarePricingService.calculateMotorFare(1.0);
-    final String formattedFare = FarePricingService.formatRupiah(calculatedFare);
 
     String docId = 'local_${now.millisecondsSinceEpoch}';
+    int? remainingBalance;
+    bool walletCharged = false;
 
     try {
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid != null) {
-        final docRef = await FirebaseFirestore.instance
-            .collection('orders')
-            .add({
-              'passengerId': uid,
-              'driverId': null,
-              'serviceType': widget.serviceType,
-              'status': 'pending',
-              'items': itemsText,
-              'originName': _isMakan ? originText : null,
-              'originAddress': originText,
-              'destinationAddress': destinationText,
-              'note': noteText,
-              'fareAmount': calculatedFare,
-              'paymentMethod': paymentCode,
-              'createdAt': now.toIso8601String(),
-            })
-            .timeout(const Duration(seconds: 10));
+        final db = FirebaseFirestore.instance;
+        String passengerName = 'Mahasiswa';
+        try {
+          final uSnap = await db.collection('users').doc(uid).get();
+          passengerName = (uSnap.data()?['name'] ?? 'Mahasiswa').toString();
+        } catch (_) {}
+
+        final docRef = db.collection('orders').doc();
         docId = docRef.id;
+
+        if (isGasPay) {
+          remainingBalance = await WalletService().payOrder(
+            uid: uid,
+            amount: calculatedFare,
+            relatedOrderId: docId,
+            description: _isMakan
+                ? 'Pesan Makan ($itemsText)'
+                : 'Titip Barang ($itemsText)',
+          );
+          walletCharged = true;
+        }
+
+        await docRef.set({
+          'passengerId': uid,
+          'passengerName': passengerName,
+          'driverId': null,
+          'serviceType': widget.serviceType,
+          'status': 'pending',
+          'items': itemsText,
+          'originName': _isMakan ? originText : null,
+          'originAddress': originText,
+          'destinationAddress': destinationText,
+          'note': noteText,
+          'fareAmount': calculatedFare,
+          'deliveryFare': calculatedFare,
+          'paymentMethod': paymentLabel,
+          'paymentStatus': isCash ? 'unpaid' : 'paid',
+          'walletCharged': walletCharged,
+          'walletSettled': false,
+          'createdAt': now.toIso8601String(),
+        }).timeout(const Duration(seconds: 10));
       }
-    } catch (_) {
-      // Tetap lanjutkan dengan penyimpanan sesi lokal jika koneksi Firestore terkendala
+    } on InsufficientBalanceException catch (e) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      await showInsufficientGasPaySheet(
+        context: context,
+        currentBalance: e.currentBalance,
+        requiredAmount: e.requiredAmount,
+        onTopUp: () => showTopUpModal(context),
+        onSwitchToCash: () => setState(() => _selectedPayment = 2),
+      );
+      return;
+    } catch (e) {
+      if (walletCharged) {
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null) {
+          try {
+            await WalletService().refundOrder(
+              uid: uid,
+              amount: calculatedFare,
+              relatedOrderId: docId,
+              description: 'Pengembalian dana gagal membuat pesanan',
+            );
+          } catch (_) {}
+        }
+      }
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal membuat pesanan: $e'),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
     }
 
     SessionOrderStore.addOrder(
@@ -382,7 +475,7 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
     );
     AppNotificationStore.add(
       title: _isMakan ? 'Pesanan Makan Dibuat' : 'Pesanan Titip Barang Dibuat',
-      message: '$itemsText → $destinationText ($formattedFare)',
+      message: '$itemsText → $destinationText ($formattedFare · $paymentLabel)',
       icon: _isMakan ? Icons.restaurant_rounded : Icons.shopping_bag_rounded,
       color: _isMakan ? const Color(0xFFFF9F43) : const Color(0xFF54A0FF),
     );
@@ -399,7 +492,38 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
             destinationAddress: destinationText,
             itemsSummary: itemsText,
             totalLabel: formattedFare,
-            paymentMethod: paymentCode,
+            paymentMethod: paymentLabel,
+            initialPaymentStatus: isCash ? 'unpaid' : 'paid',
+          ),
+        ),
+      );
+      if (!mounted) return;
+    } else {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => PaymentSuccessScreen(
+            title: isCash ? 'Pesanan Titip Berhasil!' : 'Pembayaran Berhasil!',
+            receiverName: 'GasTitip Kampus',
+            receiverSub: '$originText → $destinationText',
+            amountLabel: formattedFare,
+            amountCaption: isCash
+                ? 'Total Tagihan (Bayar Tunai)'
+                : 'Terpotong dari $paymentLabel',
+            isPaid: !isCash,
+            paymentStatusNote: isCash
+                ? 'Bayar tunai ke driver saat barang tiba'
+                : null,
+            details: [
+              MapEntry('Barang', itemsText),
+              MapEntry('Metode', paymentLabel),
+              if (isGasPay && remainingBalance != null)
+                MapEntry(
+                  'Sisa saldo GasPay',
+                  'Rp ${WalletService.formatRupiah(remainingBalance)}',
+                ),
+            ],
+            onDone: () => Navigator.of(context).pop(),
           ),
         ),
       );
@@ -684,10 +808,23 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
             ),
             const SizedBox(height: 20),
 
-            // Metode Pembayaran
-            Text(
-              'Metode Pembayaran',
-              style: _body(textPrimary, 14, FontWeight.w600),
+            // Metode Pembayaran + Info Saldo GasPay Live
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Metode Pembayaran',
+                  style: _body(textPrimary, 14, FontWeight.w600),
+                ),
+                Text(
+                  'Saldo GasPay: Rp ${WalletService.formatRupiah(_walletBalance)}',
+                  style: _body(
+                    const Color(0xFF65A30D),
+                    12,
+                    FontWeight.bold,
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 10),
             Row(

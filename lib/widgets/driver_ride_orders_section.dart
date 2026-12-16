@@ -3,10 +3,15 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import '../screens/driver_umum_pages/orders/driver_umum_active_trip_screen.dart';
+import '../screens/driver_umum_pages/orders/driver_umum_navigation_screen.dart';
 import '../screens/main_pages/service_order_screen.dart';
+import '../services/map_route_service.dart';
 import '../services/merchant_service.dart';
 import '../services/ride_dispatch_service.dart';
+import '../services/wallet_service.dart';
 
 const Color _kPrimary = Color(0xFFC0F637);
 const Color _kPrimaryDeep = Color(0xFF7EB50F);
@@ -680,6 +685,11 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
         (data['dispatchTierLabel'] ?? 'Order Masuk Driver Aktif').toString();
     final distKm = (data['offeredDistanceKm'] as num?)?.toDouble();
     final busy = _busyIds.contains(doc.id);
+    final settlementPreview = WalletService.calculateDriverSettlement(
+      fareAmount: fare,
+      driverRole: widget.driverRole,
+      paymentMethod: method,
+    );
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -745,7 +755,7 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Pembayaran: $method',
+            'Pembayaran: $method · Estimasi bersih: Rp ${WalletService.formatRupiah(settlementPreview.netEarnings)}',
             style: TextStyle(
               color: ts,
               fontSize: 12,
@@ -845,7 +855,62 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
     final dest = (data['destinationAddress'] ?? '-').toString();
     final fare = (data['fareAmount'] as num?)?.toInt() ?? 0;
     final method = (data['paymentMethod'] ?? 'GasPay').toString();
+    final passengerId = (data['passengerId'] ?? '').toString();
+    final zone = (data['zone'] ?? 'Kampus USU').toString();
     final busy = _busyIds.contains(doc.id);
+
+    final pickupLat = (data['pickupLat'] as num?)?.toDouble();
+    final pickupLng = (data['pickupLng'] as num?)?.toDouble();
+    final destLat = (data['destLat'] as num?)?.toDouble();
+    final destLng = (data['destLng'] as num?)?.toDouble();
+    final pickupCoord = (pickupLat != null && pickupLng != null)
+        ? LatLng(pickupLat, pickupLng)
+        : MapRouteService.resolveCoordinate(pickup);
+    final destCoord = (destLat != null && destLng != null)
+        ? LatLng(destLat, destLng)
+        : MapRouteService.resolveCoordinate(dest);
+    final activeTarget = status == 'onTrip' ? destCoord : pickupCoord;
+    final mapCenter = LatLng(
+      (widget.driverPosition.latitude + activeTarget.latitude) / 2,
+      (widget.driverPosition.longitude + activeTarget.longitude) / 2,
+    );
+    final isDarkMap = Theme.of(context).brightness == Brightness.dark;
+
+    void openFullMap() {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => status == 'onTrip'
+              ? DriverUmumActiveTripScreen(
+                  orderId: doc.id,
+                  passengerName: passengerName,
+                  passengerRole: 'Mahasiswa GasKampus',
+                  fareAmount: fare,
+                  pickupAddress: pickup,
+                  dropoffAddress: dest,
+                  paymentMethod: method,
+                  zone: zone,
+                  pickupLatLng: pickupCoord,
+                  dropoffLatLng: destCoord,
+                  passengerId: passengerId,
+                )
+              : DriverUmumNavigationScreen(
+                  orderId: doc.id,
+                  passengerName: passengerName,
+                  passengerRole: 'Mahasiswa GasKampus',
+                  fareAmount: fare,
+                  pickupAddress: pickup,
+                  dropoffAddress: dest,
+                  paymentMethod: method,
+                  zone: zone,
+                  pickupLatLng: pickupCoord,
+                  dropoffLatLng: destCoord,
+                  passengerId: passengerId,
+                  initiallyArrived: status == 'arrived',
+                ),
+        ),
+      );
+    }
 
     final stageText = switch (status) {
       'accepted' || 'onPickup' => 'Tahap 1: Menjemput Penumpang',
@@ -887,7 +952,140 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
+          // Live Mini-Map Perjalanan Aktif
+          ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: SizedBox(
+              height: 170,
+              width: double.infinity,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: GasKampusLiveMap(
+                      mapStyle: isDarkMap
+                          ? GasMapStyle.dark
+                          : GasMapStyle.street,
+                      initialCenter: mapCenter,
+                      initialZoom: 14.3,
+                      polylines: [
+                        Polyline(
+                          points: [pickupCoord, destCoord],
+                          color: Colors.blueGrey.withValues(alpha: 0.65),
+                          strokeWidth: 3.5,
+                          pattern: StrokePattern.dashed(
+                            segments: const [8, 6],
+                          ),
+                        ),
+                        Polyline(
+                          points: [widget.driverPosition, activeTarget],
+                          color: _kPrimary,
+                          strokeWidth: 5.5,
+                          borderStrokeWidth: 1.8,
+                          borderColor: const Color(0xFF1D2210),
+                        ),
+                      ],
+                      markers: [
+                        MapRouteService.buildPlacePinMarker(
+                          point: pickupCoord,
+                          label: 'Jemput',
+                          color: const Color(0xFF16A34A),
+                          icon: Icons.person_pin_circle_rounded,
+                        ),
+                        MapRouteService.buildPlacePinMarker(
+                          point: destCoord,
+                          label: 'Tujuan',
+                          color: const Color(0xFFEF4444),
+                          icon: Icons.flag_rounded,
+                        ),
+                        MapRouteService.buildDriverMotorMarker(
+                          point: widget.driverPosition,
+                          headingDegrees: 0,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1D2210).withValues(alpha: 0.88),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.navigation_rounded,
+                            color: _kPrimary,
+                            size: 12,
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'PETA LIVE',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 8,
+                    bottom: 8,
+                    child: GestureDetector(
+                      onTap: openFullMap,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _kPrimary,
+                          borderRadius: BorderRadius.circular(12),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Colors.black26,
+                              blurRadius: 6,
+                              offset: Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.fullscreen_rounded,
+                              color: Colors.black,
+                              size: 14,
+                            ),
+                            SizedBox(width: 4),
+                            Text(
+                              'Navigasi Penuh',
+                              style: TextStyle(
+                                color: Colors.black,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
           Text(
             passengerName,
             style: TextStyle(
@@ -923,7 +1121,29 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
               fontWeight: FontWeight.w600,
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: openFullMap,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: tp,
+                side: BorderSide(color: borderColor, width: 1.4),
+                shape: const StadiumBorder(),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+              ),
+              icon: const Icon(
+                Icons.map_rounded,
+                size: 17,
+                color: _kPrimaryDeep,
+              ),
+              label: const Text(
+                'Buka Peta Navigasi Lengkap',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           if (status == 'accepted' || status == 'onPickup')
             SizedBox(
               width: double.infinity,
@@ -980,10 +1200,27 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
                     ? null
                     : () => _runAction(
                           doc.id,
-                          () => _dispatch.completeRideOrder(
-                            orderId: doc.id,
-                            driverId: uid,
-                          ),
+                          () async {
+                            final settlement = await _dispatch.completeRideOrder(
+                              orderId: doc.id,
+                              driverId: uid,
+                            );
+                            if (mounted) {
+                              final msg = settlement.isCash
+                                  ? 'Perjalanan selesai! Terima tunai Rp ${WalletService.formatRupiah(settlement.fareAmount)}. Komisi Rp ${WalletService.formatRupiah(settlement.commission)} dipotong dari saldo GasPay.'
+                                  : 'Perjalanan selesai! Pendapatan bersih +Rp ${WalletService.formatRupiah(settlement.netEarnings)} masuk ke saldo GasPay Anda.';
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  behavior: SnackBarBehavior.floating,
+                                  backgroundColor: const Color(0xFF16A34A),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  content: Text(msg),
+                                ),
+                              );
+                            }
+                          },
                         ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF16A34A),
