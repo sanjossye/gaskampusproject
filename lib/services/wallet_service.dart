@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'notification_service.dart';
 
 /// Service untuk mengelola saldo dompet GasPay dan mutasi transaksi di Cloud Firestore.
 /// Semua operasi penambahan (+) dan pengurangan (-) dana dieksekusi langsung ke database:
@@ -41,7 +42,7 @@ class WalletService {
     final walletRef = _db.collection('wallets').doc(uid);
     final txRef = walletRef.collection('transactions').doc();
 
-    return _db.runTransaction<int>((transaction) async {
+    final newBalance = await _db.runTransaction<int>((transaction) async {
       final snap = await transaction.get(walletRef);
       final int currentBalance = (snap.data()?['balance'] as num?)?.toInt() ?? 0;
       final int newBalance = currentBalance + amount;
@@ -68,6 +69,18 @@ class WalletService {
 
       return newBalance;
     });
+
+    await NotificationService.addNotification(
+      uid: uid,
+      title: 'Top Up Saldo Berhasil',
+      body:
+          'Top Up sebesar Rp ${formatRupiah(amount)} via $method berhasil ditambahkan. Saldo GasPay Anda sekarang Rp ${formatRupiah(newBalance)}.',
+      type: 'topup',
+      amount: amount,
+      relatedId: txRef.id,
+    );
+
+    return newBalance;
   }
 
   /// Tarik Saldo / Withdraw (-) dari Firestore secara atomik (validasi anti minus)
@@ -85,7 +98,7 @@ class WalletService {
     final walletRef = _db.collection('wallets').doc(uid);
     final txRef = walletRef.collection('transactions').doc();
 
-    return _db.runTransaction<int>((transaction) async {
+    final newBalance = await _db.runTransaction<int>((transaction) async {
       final snap = await transaction.get(walletRef);
       final int currentBalance = (snap.data()?['balance'] as num?)?.toInt() ?? 0;
 
@@ -117,6 +130,18 @@ class WalletService {
 
       return newBalance;
     });
+
+    await NotificationService.addNotification(
+      uid: uid,
+      title: 'Penarikan Dana Berhasil',
+      body:
+          'Penarikan saldo sebesar Rp ${formatRupiah(amount)} ke $method ($accountNumber) telah berhasil diproses. Sisa saldo GasPay Anda Rp ${formatRupiah(newBalance)}.',
+      type: 'withdrawal',
+      amount: amount,
+      relatedId: txRef.id,
+    );
+
+    return newBalance;
   }
 
   /// Format angka ke Rupiah tanpa awalan "Rp" (contoh: 250000 -> "250.000", -2775 -> "-2.775")

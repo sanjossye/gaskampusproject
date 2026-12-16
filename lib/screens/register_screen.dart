@@ -11,6 +11,7 @@ import '../models/merchant_model.dart';
 import '../services/auth_services.dart';
 import '../services/map_route_service.dart';
 import '../services/merchant_service.dart';
+import '../services/notification_service.dart';
 import '../services/zone_service.dart';
 import 'main_pages/jadwal_kuliah_screen.dart';
 
@@ -96,6 +97,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _storeNameController = TextEditingController();
   final _storeAddressController = TextEditingController();
   final _storeBannerHeadlineController = TextEditingController();
+  final _vehiclePlateController = TextEditingController();
+  final _vehicleBrandController = TextEditingController();
+  final _vehicleYearController = TextEditingController();
 
   /// mahasiswa | driver_kampus (driver mahasiswa) | driver_umum | merchant
   String _role = 'mahasiswa';
@@ -110,6 +114,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   XFile? _docImage;
   Uint8List? _docBytes;
   String? _docError;
+  XFile? _vehiclePlateImage;
+  Uint8List? _vehiclePlateBytes;
+  String? _vehiclePlateError;
   String? _scheduleError;
   bool _loading = false;
   bool _obscurePassword = true;
@@ -132,6 +139,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool get _isMahasiswa => _role == 'mahasiswa';
   bool get _isDriverMahasiswa => _role == 'driver_kampus';
   bool get _isDriverUmum => _role == 'driver_umum';
+  bool get _isDriverRole => _isDriverMahasiswa || _isDriverUmum;
   bool get _isMerchant => _role == 'merchant';
   bool get _isStudentRole => _isMahasiswa || _isDriverMahasiswa;
   String get _docLabel => _isDriverUmum
@@ -153,6 +161,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _storeNameController.dispose();
     _storeAddressController.dispose();
     _storeBannerHeadlineController.dispose();
+    _vehiclePlateController.dispose();
+    _vehicleBrandController.dispose();
+    _vehicleYearController.dispose();
     super.dispose();
   }
 
@@ -163,6 +174,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _docImage = null;
       _docBytes = null;
       _docError = null;
+      _vehiclePlateImage = null;
+      _vehiclePlateBytes = null;
+      _vehiclePlateError = null;
       _scheduleError = null;
     });
   }
@@ -482,6 +496,122 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             ),
                           ],
 
+                          // Informasi Kendaraan Motor (Driver Mahasiswa & Driver Umum)
+                          if (_isDriverRole) ...[
+                            const Divider(
+                              height: 56,
+                              thickness: 1,
+                              color: Color(0xFFF1F5F9),
+                            ),
+                            Text(
+                              'Informasi Kendaraan (Motor)',
+                              style: TextStyle(
+                                color: textPrimary,
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Wajib diisi oleh Driver Mahasiswa & Driver Umum untuk verifikasi kendaraan operasional.',
+                              style: TextStyle(
+                                color: textSecondary,
+                                fontSize: 12,
+                                height: 1.4,
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+                            _buildInputField(
+                              label: 'Nomor BK / Plat Motor',
+                              hint: 'Contoh: BK 1234 ABC',
+                              controller: _vehiclePlateController,
+                              bg: inputBg,
+                              textColor: textPrimary,
+                              border: borderColor,
+                              validator: (value) {
+                                final v = (value ?? '').trim();
+                                if (v.isEmpty) {
+                                  return 'Nomor BK / plat motor wajib diisi.';
+                                }
+                                if (v.length < 4) {
+                                  return 'Masukkan nomor plat/BK motor yang valid.';
+                                }
+                                return null;
+                              },
+                            ),
+                            const SizedBox(height: 20),
+                            _buildInputField(
+                              label: 'Nama / Merk Motor',
+                              hint: 'Contoh: Honda Vario 125 / Yamaha NMAX',
+                              controller: _vehicleBrandController,
+                              bg: inputBg,
+                              textColor: textPrimary,
+                              border: borderColor,
+                              validator: (value) {
+                                final v = (value ?? '').trim();
+                                if (v.isEmpty) {
+                                  return 'Nama / merk motor wajib diisi.';
+                                }
+                                if (v.length < 2) {
+                                  return 'Nama motor terlalu pendek.';
+                                }
+                                return null;
+                              },
+                            ),
+                            const SizedBox(height: 20),
+                            _buildInputField(
+                              label: 'Tahun Pembuatan Motor',
+                              hint: 'Contoh: 2022',
+                              controller: _vehicleYearController,
+                              bg: inputBg,
+                              textColor: textPrimary,
+                              border: borderColor,
+                              keyboardType: TextInputType.number,
+                              validator: (value) {
+                                final v = (value ?? '').trim();
+                                if (v.isEmpty) {
+                                  return 'Tahun pembuatan motor wajib diisi.';
+                                }
+                                final year = int.tryParse(v);
+                                final maxYear = DateTime.now().year + 1;
+                                if (year == null || year < 1990 || year > maxYear) {
+                                  return 'Masukkan tahun yang valid (1990–$maxYear).';
+                                }
+                                return null;
+                              },
+                            ),
+                            const SizedBox(height: 24),
+                            _buildSectionLabel(
+                              'Unggah Foto BK / Plat Motor',
+                              textPrimary,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Foto plat nomor (BK) motor yang jelas agar penumpang dan admin dapat memverifikasi kendaraanmu.',
+                              style: TextStyle(
+                                color: textSecondary,
+                                fontSize: 12,
+                                height: 1.4,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            _buildVehiclePlateUploadBox(
+                              isDark,
+                              textSecondary,
+                              borderColor,
+                            ),
+                            if (_vehiclePlateError != null) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                _vehiclePlateError!,
+                                style: const TextStyle(
+                                  color: Colors.red,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ],
+
                           // Jadwal kuliah (mahasiswa & driver mahasiswa)
                           if (_isStudentRole) ...[
                             const Divider(
@@ -598,6 +728,28 @@ class _RegisterScreenState extends State<RegisterScreen> {
     });
   }
 
+  Future<void> _pickVehiclePlateImage() async {
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 70,
+      maxWidth: 1280,
+    );
+    if (picked == null) return;
+
+    final bytes = await picked.readAsBytes();
+    if (bytes.length > 5 * 1024 * 1024) {
+      _showSnack('Ukuran foto BK motor maksimal 5MB.', Colors.red);
+      return;
+    }
+
+    setState(() {
+      _vehiclePlateImage = picked;
+      _vehiclePlateBytes = bytes;
+      _vehiclePlateError = null;
+    });
+  }
+
   Future<void> _submitRegistration() async {
     FocusScope.of(context).unfocus();
 
@@ -606,11 +758,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _docError = (!_isMerchant && _docImage == null)
           ? 'Foto $_docLabel wajib diunggah.'
           : null;
+      _vehiclePlateError = (_isDriverRole && _vehiclePlateImage == null)
+          ? 'Foto BK / plat motor wajib diunggah.'
+          : null;
       _scheduleError = (_isStudentRole && _totalSchedules == 0)
           ? 'Isi minimal satu jadwal kuliah.'
           : null;
     });
     if (!formValid || (!_isMerchant && _docImage == null)) return;
+    if (_isDriverRole && _vehiclePlateImage == null) return;
     if (_isStudentRole && _totalSchedules == 0) return;
 
     setState(() {
@@ -640,6 +796,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
             faculty: _isStudentRole ? _facultyController.text.trim() : null,
             jurusan: (_isStudentRole && _isTeknikSelected)
                 ? _selectedTeknikMajor
+                : null,
+            vehiclePlate: _isDriverRole
+                ? _vehiclePlateController.text.trim().toUpperCase()
+                : null,
+            vehicleBrand: _isDriverRole
+                ? _vehicleBrandController.text.trim()
+                : null,
+            vehicleYear: _isDriverRole
+                ? int.tryParse(_vehicleYearController.text.trim())
                 : null,
             storeName: _isMerchant ? _storeNameController.text.trim() : null,
             storeCategory: _isMerchant ? _storeCategory : null,
@@ -790,6 +955,81 @@ class _RegisterScreenState extends State<RegisterScreen> {
           } catch (_) {}
         }
       }
+
+      // 3b. Upload foto BK / Plat Motor untuk Driver Mahasiswa & Driver Umum
+      if (_isDriverRole && _vehiclePlateImage != null && _vehiclePlateBytes != null) {
+        final plateExt = (_vehiclePlateImage!.name.contains('.'))
+            ? _vehiclePlateImage!.name.split('.').last.toLowerCase()
+            : 'jpg';
+        final plateContentType =
+            plateExt == 'jpg' ? 'image/jpeg' : 'image/$plateExt';
+        final cleanPlate = _vehiclePlateController.text.trim().toUpperCase();
+        final cleanBrand = _vehicleBrandController.text.trim();
+        final parsedYear = int.tryParse(_vehicleYearController.text.trim());
+
+        try {
+          final plateRef = FirebaseStorage.instance
+              .ref()
+              .child('vehicle_plate')
+              .child(user.uid)
+              .child(
+                'bk_${DateTime.now().millisecondsSinceEpoch}.$plateExt',
+              );
+
+          await plateRef
+              .putData(
+                _vehiclePlateBytes!,
+                SettableMetadata(contentType: plateContentType),
+              )
+              .timeout(const Duration(seconds: 15));
+          final plateUrl = await plateRef.getDownloadURL().timeout(
+            const Duration(seconds: 12),
+          );
+
+          await userRef
+              .update({
+                'vehiclePlatePhotoUrl': plateUrl,
+                'vehiclePlateStorage': 'storage',
+                'vehiclePlateUploadedAt': nowIso,
+              })
+              .timeout(const Duration(seconds: 15));
+        } catch (_) {
+          // Fallback: simpan foto BK motor di Firestore subkoleksi users/{uid}/documents/vehicle_plate
+          try {
+            if (_vehiclePlateBytes!.length <= 750 * 1024) {
+              await userRef
+                  .collection('documents')
+                  .doc('vehicle_plate')
+                  .set({
+                    'docType': 'vehicle_plate',
+                    'vehiclePlate': cleanPlate,
+                    'vehicleBrand': cleanBrand,
+                    'vehicleYear': parsedYear,
+                    'fileName': _vehiclePlateImage!.name,
+                    'contentType': plateContentType,
+                    'base64': base64Encode(_vehiclePlateBytes!),
+                    'uploadedAt': nowIso,
+                  })
+                  .timeout(const Duration(seconds: 15));
+            }
+            await userRef
+                .update({
+                  'vehiclePlateStorage': 'firestore',
+                  'vehiclePlateUploadedAt': nowIso,
+                })
+                .timeout(const Duration(seconds: 15));
+          } catch (_) {}
+        }
+      }
+
+      await NotificationService.addNotification(
+        uid: user.uid,
+        title: 'Pendaftaran Akun Berhasil',
+        body: _isDriverRole
+            ? 'Selamat datang di GasKampus! Data kendaraan ${_vehicleBrandController.text.trim()} (${_vehiclePlateController.text.trim().toUpperCase()}) sudah tersimpan.'
+            : 'Selamat datang di GasKampus! Akun Anda siap digunakan.',
+        type: 'system',
+      );
 
       if (!mounted) return;
       _showSnack('Pendaftaran berhasil! Silakan masuk.', Colors.green);
@@ -1772,6 +2012,105 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       Flexible(
                         child: Text(
                           _docImage?.name ?? 'Foto $_docLabel terpilih',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: textSecondary, fontSize: 12),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Ganti',
+                        style: TextStyle(
+                          color: kPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildVehiclePlateUploadBox(
+    bool isDark,
+    Color textSecondary,
+    Color border,
+  ) {
+    return GestureDetector(
+      onTap: _loading ? null : _pickVehiclePlateImage,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+        decoration: BoxDecoration(
+          color: isDark
+              ? kPrimary.withOpacity(0.03)
+              : const Color(0xFFF1F5F9).withOpacity(0.5),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: _vehiclePlateError != null ? Colors.red : border,
+            style: BorderStyle.solid,
+          ),
+        ),
+        child: _vehiclePlateBytes == null
+            ? Column(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: kPrimary.withOpacity(0.2),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.two_wheeler_rounded,
+                      color: Colors.black87,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Klik untuk upload foto BK / Plat Motor',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: textSecondary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Pastikan nomor plat BK motor terlihat jelas (Maks. 5MB)',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: textSecondary.withOpacity(0.5),
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              )
+            : Column(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.memory(
+                      _vehiclePlateBytes!,
+                      height: 180,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.check_circle,
+                        color: Colors.green,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _vehiclePlateImage?.name ?? 'Foto BK motor terpilih',
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: textSecondary, fontSize: 12),
                         ),

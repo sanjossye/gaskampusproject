@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../../services/fare_pricing_service.dart';
 import '../../services/map_route_service.dart';
+import '../../services/notification_service.dart';
 import 'food_order_tracking_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
@@ -145,26 +146,8 @@ class AppNotificationItem {
 class AppNotificationStore {
   static final ValueNotifier<int> version = ValueNotifier<int>(0);
 
-  static final List<AppNotificationItem> items = [
-    AppNotificationItem(
-      id: 'welcome_promo',
-      title: 'Promo GasRide Kampus USU Aktif!',
-      message:
-          'Gunakan voucher KAMPUSHEMAT atau GASRIDE3K di Opsi Lainnya untuk potongan langsung perjalananmu.',
-      createdAt: DateTime.now().subtract(const Duration(minutes: 15)),
-      icon: Icons.local_offer_rounded,
-      color: const Color(0xFF16A34A),
-    ),
-    AppNotificationItem(
-      id: 'gps_ready',
-      title: 'Radar Driver Kampus Siap',
-      message:
-          'Driver mahasiswa dan umum aktif di Zona A, B, C, dan D siap menjemputmu.',
-      createdAt: DateTime.now().subtract(const Duration(hours: 1)),
-      icon: Icons.radar_rounded,
-      color: const Color(0xFF8DBF1A),
-    ),
-  ];
+  /// Mulai kosong (tanpa notifikasi dummy) — notifikasi nyata diisi dari transaksi/order & Firestore.
+  static final List<AppNotificationItem> items = [];
 
   static int get unreadCount => items.where((n) => !n.isRead).length;
 
@@ -173,6 +156,7 @@ class AppNotificationStore {
     required String message,
     IconData icon = Icons.notifications_active_rounded,
     Color color = const Color(0xFF16A34A),
+    String type = 'order',
   }) {
     items.insert(
       0,
@@ -186,6 +170,15 @@ class AppNotificationStore {
       ),
     );
     version.value++;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      NotificationService.addNotification(
+        uid: uid,
+        title: title,
+        body: message,
+        type: type,
+      );
+    }
   }
 
   static void markAllAsRead() {

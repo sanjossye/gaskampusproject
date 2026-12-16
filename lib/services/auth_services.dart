@@ -76,6 +76,9 @@ class AuthService {
     String? phone,
     String? faculty,
     String? jurusan,
+    String? vehiclePlate,
+    String? vehicleBrand,
+    int? vehicleYear,
     String? storeName,
     String? storeCategory,
     String? storeAddress,
@@ -127,6 +130,13 @@ class AuthService {
         ? normalizeIdentifier(phone)
         : null;
 
+    final cleanPlate = (vehiclePlate != null && vehiclePlate.trim().isNotEmpty)
+        ? vehiclePlate.trim().toUpperCase()
+        : null;
+    final cleanBrand = (vehicleBrand != null && vehicleBrand.trim().isNotEmpty)
+        ? vehicleBrand.trim()
+        : null;
+
     final user = UserModel(
       uid: cred.user!.uid,
       name: name,
@@ -138,6 +148,9 @@ class AuthService {
       role: role,
       facultas: faculty,
       jurusan: jurusan,
+      vehiclePlate: cleanPlate,
+      vehicleBrand: cleanBrand,
+      vehicleYear: vehicleYear,
       isVerified:
           role == 'mahasiswa' || role == 'admin' || role == 'merchant',
       createdAt: now,
@@ -147,6 +160,21 @@ class AuthService {
     // Tulis users/{uid}, wallets/{uid}, dan semua dokumen login_index dalam satu WriteBatch
     final batch = _db.batch();
     final userData = user.toMap();
+    if (role == 'driver_kampus' || role == 'driver_umum') {
+      userData['driverProfile'] = {
+        'vehicleType': 'motor',
+        'vehiclePlate': cleanPlate ?? '',
+        'vehicleBrand': cleanBrand ?? '',
+        'vehicleYear': vehicleYear,
+        'isOnline': false,
+        'status': 'offline',
+        'memberSince': now.toIso8601String(),
+      };
+      batch.set(
+        _users.doc(user.uid).collection('driver_profile').doc('default'),
+        userData['driverProfile'] as Map<String, dynamic>,
+      );
+    }
     if (storeName != null) userData['storeName'] = storeName;
     if (storeCategory != null) userData['storeCategory'] = storeCategory;
     if (storeAddress != null) userData['storeAddress'] = storeAddress;

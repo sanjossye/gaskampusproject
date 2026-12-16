@@ -13,7 +13,9 @@ import '../notifications_screen.dart';
 import '../wallet_screen.dart';
 import '../../services/trip_service.dart';
 import '../../services/document_service.dart';
+import '../../services/driver_shift_service.dart';
 import '../../services/map_route_service.dart';
+import '../../services/notification_service.dart';
 import '../../services/ride_dispatch_service.dart';
 import '../../widgets/driver_food_orders_section.dart';
 import '../../widgets/driver_ride_orders_section.dart';
@@ -39,12 +41,12 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   bool _isLeaderboardExpanded = false;
 
   // Data profil dari Firestore
-  String _driverName = 'Agus Prabowo';
-  String _vehiclePlate = 'BK 5678 UMM';
-  String _vehicleBrand = 'Honda Beat';
+  String _driverName = 'Driver Umum';
+  String _vehiclePlate = '-';
+  String _vehicleBrand = '-';
   String _photoUrl = '';
-  double _rating = 4.8;
-  int _totalTrips = 512;
+  double _rating = 0.0;
+  int _totalTrips = 0;
   int _todayEarnings = 0;
   int _walletBalance = 0;
   bool _isActive = true;
@@ -67,6 +69,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
 
   List<Map<String, dynamic>> _activeOrders = [];
   Timer? _presenceTimer;
+  Timer? _onlineHoursTimer;
   bool _didInitialPresenceSync = false;
 
   @override
@@ -80,6 +83,15 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     _presenceTimer = Timer.periodic(
       const Duration(seconds: 15),
       (_) => _syncPresence(),
+    );
+    _onlineHoursTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) {
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null && _isWorking) {
+          DriverShiftService.flushOnlineProgress(uid);
+        }
+      },
     );
   }
 
@@ -132,10 +144,15 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   @override
   void dispose() {
     _presenceTimer?.cancel();
+    _onlineHoursTimer?.cancel();
     _orderTimer?.cancel();
     _userSub?.cancel();
     _walletSub?.cancel();
     _gpsStreamSub?.cancel();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      DriverShiftService.recordOnlineStateChange(uid, false);
+    }
     _dispatch.syncDriverPresence(
       isOnline: false,
       position: _driverGps,
@@ -173,6 +190,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
           if (!_didInitialPresenceSync) {
             _didInitialPresenceSync = true;
             _syncPresence();
+            DriverShiftService.recordOnlineStateChange(user.uid, _isWorking);
           }
         }
       });
@@ -214,6 +232,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     await _syncPresence();
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
+      DriverShiftService.recordOnlineStateChange(user.uid, val);
       try {
         await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
           'isOnline': val,
@@ -800,25 +819,67 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (context) => const NotificationsScreen()),
+                  StreamBuilder<int>(
+                    stream: FirebaseAuth.instance.currentUser?.uid != null
+                        ? NotificationService.streamUnreadCount(
+                            FirebaseAuth.instance.currentUser!.uid,
+                          )
+                        : const Stream<int>.empty(),
+                    builder: (context, notifSnap) {
+                      final unread = notifSnap.data ?? 0;
+                      return GestureDetector(
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (context) => const NotificationsScreen(),
+                            ),
+                          );
+                        },
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: cardBg,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.05),
+                                    blurRadius: 4,
+                                    offset: const Offset(0, 2),
+                                  ),
+                                ],
+                              ),
+                              child: Icon(
+                                Icons.notifications_outlined,
+                                color: textColorSecondary,
+                                size: 20,
+                              ),
+                            ),
+                            if (unread > 0)
+                              Positioned(
+                                right: 2,
+                                top: 2,
+                                child: Container(
+                                  width: 10,
+                                  height: 10,
+                                  decoration: BoxDecoration(
+                                    color: kPrimary,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: cardBg,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       );
                     },
-                    child: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: cardBg,
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 4, offset: const Offset(0, 2))
-                        ],
-                      ),
-                      child: Icon(Icons.notifications_outlined, color: textColorSecondary, size: 20),
-                    ),
                   ),
                 ],
               ),
@@ -1069,106 +1130,195 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     );
   }
 
-  /// Rekomendasi Jam Sibuk Narik Kampus untuk Driver Umum (README Poin 4)
+  /// Rekomendasi Jam Sibuk Narik Kampus (dinamis real-time dari DriverShiftService & Firestore)
   Widget _buildScheduleShiftCard(bool isDark) {
     final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
     final borderColor = isDark ? const Color(0xFF334110) : const Color(0xFFE2E8F0);
     final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final now = DateTime.now();
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return StreamBuilder<DriverScheduleState>(
+      stream: uid != null
+          ? DriverShiftService.streamSchedule(uid)
+          : Stream.value(DriverScheduleState.defaults(now)),
+      builder: (context, snapshot) {
+        final state = snapshot.data ?? DriverScheduleState.defaults(now);
+        final picked = DriverShiftService.pickCurrentOrNextShift(state.shifts, now);
+        final shift = picked?.shift;
+        final isActive = picked?.status == 'Aktif Narik';
+        final isTomorrow = picked?.isTomorrow == true;
+        final badgeTop = isActive ? 'AKTIF' : (isTomorrow ? 'BESOK' : 'NEXT');
+        final badgeTime = shift?.startLabel ?? '--:--';
+        final title = shift?.title ?? 'Belum ada shift aktif';
+        final zone = shift?.zone ?? 'Atur shift operasional di menu Jadwal';
+        final onlineLabel =
+            '${state.formattedOnlineDuration(now)} / ${state.weeklyTargetHours} Jam';
+
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+          child: Column(
             children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    const Icon(Icons.schedule, color: kPrimary, size: 20),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Rekomendasi Jam Sibuk Kampus',
-                        style: TextStyle(color: textColorPrimary, fontSize: 15, fontWeight: FontWeight.bold),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        const Icon(Icons.schedule, color: kPrimary, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Shift & Jam Sibuk Kampus',
+                            style: TextStyle(
+                              color: textColorPrimary,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  InkWell(
+                    onTap: () => setState(() => _navIndex = 2), // Jadwal
+                    child: Text(
+                      'Lihat Shift',
+                      style: TextStyle(
+                        color: isDark ? kPrimary : const Color(0xFF65A30D),
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
+              const SizedBox(height: 12),
               InkWell(
-                onTap: () => setState(() => _navIndex = 2), // Jadwal
-                child: const Text('Lihat Shift', style: TextStyle(color: kPrimary, fontSize: 12, fontWeight: FontWeight.bold)),
+                onTap: () => setState(() => _navIndex = 2),
+                borderRadius: BorderRadius.circular(16),
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: isActive ? kPrimary : borderColor,
+                      width: isActive ? 1.5 : 1,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isActive
+                              ? const Color(0xFF1A1A1A)
+                              : (isDark
+                                  ? const Color(0xFF334155)
+                                  : kBackgroundLight),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              badgeTop,
+                              style: TextStyle(
+                                color: isActive ? kPrimary : Colors.grey,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            Text(
+                              badgeTime,
+                              style: TextStyle(
+                                color: isActive ? Colors.white : textColorPrimary,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              style: TextStyle(
+                                color: textColorPrimary,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.location_city,
+                                      size: 14,
+                                      color: Colors.grey,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        zone,
+                                        style: const TextStyle(
+                                          color: Colors.grey,
+                                          fontSize: 11.5,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.timer,
+                                      size: 14,
+                                      color: Colors.orange,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Online: $onlineLabel',
+                                      style: const TextStyle(
+                                        color: Colors.orange,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: borderColor),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF334155) : kBackgroundLight,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    children: [
-                      const Text('NEXT', style: TextStyle(color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold)),
-                      Text('11:30',
-                          style: TextStyle(color: textColorPrimary, fontSize: 18, fontWeight: FontWeight.w900)),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Shift Siang · Jam Istirahat & Pindah Kelas',
-                          style: TextStyle(color: textColorPrimary, fontSize: 14, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: const [
-                              Icon(Icons.location_city, size: 14, color: Colors.grey),
-                              SizedBox(width: 4),
-                              Text('Fak. Teknik & Perpustakaan USU', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                            ],
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: const [
-                              Icon(Icons.timer, size: 14, color: Colors.orange),
-                              SizedBox(width: 4),
-                              Text('Mulai dlm 30m',
-                                  style: TextStyle(color: Colors.orange, fontSize: 12, fontWeight: FontWeight.w500)),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                )
-              ],
-            ),
-          )
-        ],
-      ),
+        );
+      },
     );
   }
 

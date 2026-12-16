@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
 import '../../services/map_route_service.dart';
+import '../../services/notification_service.dart';
 import '../../widgets/gas_faces.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import 'promo_screen.dart';
@@ -345,10 +346,14 @@ class _HomeScreenState extends State<HomeScreen>
             ),
           ),
           const SizedBox(width: 8),
-          ValueListenableBuilder<int>(
-            valueListenable: AppNotificationStore.version,
-            builder: (context, _, _) {
-              final unread = AppNotificationStore.unreadCount;
+          StreamBuilder<int>(
+            stream: FirebaseAuth.instance.currentUser?.uid != null
+                ? NotificationService.streamUnreadCount(
+                    FirebaseAuth.instance.currentUser!.uid,
+                  )
+                : const Stream<int>.empty(),
+            builder: (context, snap) {
+              final unread = snap.data ?? 0;
               return GestureDetector(
                 onTap: () => _showNotificationsSheet(
                   context,
@@ -398,7 +403,11 @@ class _HomeScreenState extends State<HomeScreen>
     bool isDark,
     Color border,
   ) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
     AppNotificationStore.markAllAsRead();
+    if (uid != null) {
+      NotificationService.markAllAsRead(uid);
+    }
     final sheetBg = isDark ? kCardDark : Colors.white;
 
     showModalBottomSheet(
@@ -406,9 +415,12 @@ class _HomeScreenState extends State<HomeScreen>
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (sheetCtx, setSheet) {
-            final list = AppNotificationStore.items;
+        return StreamBuilder<List<AppNotificationRecord>>(
+          stream: uid != null
+              ? NotificationService.streamNotifications(uid)
+              : const Stream.empty(),
+          builder: (sheetCtx, snap) {
+            final list = snap.data ?? [];
             return Container(
               constraints: BoxConstraints(
                 maxHeight: MediaQuery.of(ctx).size.height * 0.72,
@@ -444,11 +456,11 @@ class _HomeScreenState extends State<HomeScreen>
                         'Notifikasi',
                         style: _body(tp, 18, FontWeight.bold),
                       ),
-                      if (list.isNotEmpty)
+                      if (list.isNotEmpty && uid != null)
                         GestureDetector(
                           onTap: () {
                             AppNotificationStore.clearAll();
-                            setSheet(() {});
+                            NotificationService.deleteAllNotifications(uid);
                           },
                           child: Text(
                             'Hapus Semua',
@@ -463,7 +475,13 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                   const SizedBox(height: 12),
                   Divider(color: border, height: 1),
-                  if (list.isEmpty)
+                  if (snap.connectionState == ConnectionState.waiting &&
+                      !snap.hasData)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 42),
+                      child: CircularProgressIndicator(color: kPrimary),
+                    )
+                  else if (list.isEmpty)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 42),
                       child: Column(
@@ -532,7 +550,7 @@ class _HomeScreenState extends State<HomeScreen>
                                     ),
                                     const SizedBox(height: 3),
                                     Text(
-                                      item.message,
+                                      item.body,
                                       style: _body(
                                         ts,
                                         12.5,

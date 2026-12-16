@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'notification_service.dart';
+import 'wallet_service.dart';
 
 /// Service untuk menangani alur perjalanan (Trip) dan kalkulasi keuangan
 /// sesuai spesifikasi README GasKampus (Sistem Matching 3 Tier & Bagi Hasil).
@@ -73,6 +75,14 @@ class TripService {
     );
 
     await batch.commit();
+
+    await NotificationService.addNotification(
+      uid: driverId,
+      title: 'Pesanan Diterima',
+      body: 'Anda menerima pesanan #$orderId. Segera menuju titik penjemputan penumpang.',
+      type: 'order',
+      relatedId: orderId,
+    );
   }
 
   /// Update status perjalanan (accepted -> onPickup -> arrived -> onTrip)
@@ -131,6 +141,14 @@ class TripService {
     );
 
     await batch.commit();
+
+    await NotificationService.addNotification(
+      uid: driverId,
+      title: 'Pesanan Dibatalkan',
+      body: 'Pesanan #$orderId dibatalkan ($reason) dan diteruskan ke driver lain.',
+      type: 'order',
+      relatedId: orderId,
+    );
   }
 
   /// Selesaikan Perjalanan & Eksekusi Bagi Hasil / Pembayaran (README Bagian 10)
@@ -283,6 +301,17 @@ class TripService {
     }
 
     await batch.commit();
+
+    await NotificationService.addNotification(
+      uid: driverId,
+      title: isCash ? 'Perjalanan Tunai Selesai' : 'Pendapatan Trip Masuk!',
+      body: isCash
+          ? 'Order #$orderId selesai (Tunai Rp ${WalletService.formatRupiah(fareAmount)}). Komisi platform 15% sebesar Rp ${WalletService.formatRupiah(commission)} dipotong dari saldo GasPay.'
+          : 'Order #$orderId selesai via $paymentMethod. Pendapatan bersih Rp ${WalletService.formatRupiah(netEarnings)} telah masuk ke saldo GasPay Anda.',
+      type: 'earning',
+      amount: netEarnings,
+      relatedId: orderId,
+    );
 
     return {
       'totalFare': fareAmount,

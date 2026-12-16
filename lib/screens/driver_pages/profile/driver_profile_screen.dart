@@ -1,13 +1,157 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../../../services/zone_service.dart';
 import '../../login_screen.dart';
 import '../../notifications_screen.dart';
+import '../../wallet_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 
-class DriverProfileScreen extends StatelessWidget {
+class DriverProfileScreen extends StatefulWidget {
   final VoidCallback onBack;
 
   const DriverProfileScreen({super.key, required this.onBack});
+
+  @override
+  State<DriverProfileScreen> createState() => _DriverProfileScreenState();
+}
+
+class _DriverProfileScreenState extends State<DriverProfileScreen> {
+  void _showEditVehicleModal(
+    BuildContext context, {
+    required String currentName,
+    required String currentPhone,
+    required String currentPlate,
+    required String currentBrand,
+    required String currentYear,
+    required Color cardBg,
+  }) {
+    final nameCtrl = TextEditingController(text: currentName);
+    final phoneCtrl = TextEditingController(text: currentPhone);
+    final plateCtrl = TextEditingController(text: currentPlate == '-' ? '' : currentPlate);
+    final brandCtrl = TextEditingController(text: currentBrand == '-' ? '' : currentBrand);
+    final yearCtrl = TextEditingController(text: currentYear == '-' ? '' : currentYear);
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: cardBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 24,
+            right: 24,
+            top: 24,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Edit Profil & Kendaraan Driver',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nama Lengkap',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: phoneCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nomor WhatsApp / HP',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: plateCtrl,
+                        textCapitalization: TextCapitalization.characters,
+                        decoration: const InputDecoration(
+                          labelText: 'Nomor BK / Plat Motor',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: brandCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Nama / Merk Motor',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: yearCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Tahun Pembuatan Motor',
+                    hintText: 'Contoh: 2022',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kPrimary,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () async {
+                      final uid = FirebaseAuth.instance.currentUser?.uid;
+                      if (uid != null) {
+                        final parsedYear = int.tryParse(yearCtrl.text.trim());
+                        await FirebaseFirestore.instance
+                            .collection('users')
+                            .doc(uid)
+                            .set({
+                              'name': nameCtrl.text.trim(),
+                              'phone': phoneCtrl.text.trim(),
+                              'vehiclePlate': plateCtrl.text.trim().toUpperCase(),
+                              'vehicleBrand': brandCtrl.text.trim(),
+                              'vehicleYear': ?parsedYear,
+                              'updatedAt': DateTime.now().toIso8601String(),
+                            }, SetOptions(merge: true));
+                      }
+                      if (!ctx.mounted) return;
+                      Navigator.pop(ctx);
+                    },
+                    child: const Text(
+                      'Simpan Perubahan',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -17,343 +161,416 @@ class DriverProfileScreen extends StatelessWidget {
     final textMutedColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
     final cardBg = isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC);
     final borderColor = isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
+    final uid = FirebaseAuth.instance.currentUser?.uid;
 
     return Container(
       color: bgColor,
       child: SafeArea(
-        child: Column(
-          children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-              child: Row(
-                children: [
-                  InkWell(
-                    onTap: onBack,
-                    borderRadius: BorderRadius.circular(20),
-                    child: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.transparent,
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(Icons.arrow_back, color: textColor),
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      'Profil Driver',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: textColor,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 40), // Balances the back button
-                ],
-              ),
-            ),
+        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: uid != null
+              ? FirebaseFirestore.instance.collection('users').doc(uid).snapshots()
+              : const Stream.empty(),
+          builder: (context, snapshot) {
+            final data = snapshot.data?.data() ?? {};
+            final profile = (data['driverProfile'] as Map<String, dynamic>?) ?? {};
+            final name = (data['name'] ?? 'Driver Mahasiswa').toString();
+            final nim = (data['nim'] ?? '-').toString();
+            final phone = (data['phone'] ?? '-').toString();
+            final faculty = facultyDisplayName(data['facultas']?.toString());
+            final vehiclePlate =
+                (data['vehiclePlate'] ?? profile['vehiclePlate'] ?? '-').toString();
+            final vehicleBrand =
+                (data['vehicleBrand'] ?? profile['vehicleBrand'] ?? '-').toString();
+            final rawYear = data['vehicleYear'] ?? profile['vehicleYear'];
+            final vehicleYear = (rawYear != null && rawYear.toString().trim().isNotEmpty)
+                ? rawYear.toString()
+                : '-';
+            final totalTrips = (data['totalTrips'] as num?)?.toInt() ?? 0;
+            final rating = (data['rating'] as num?)?.toDouble() ?? 0.0;
+            final isVerified = data['isVerified'] == true;
+            final createdAt = DateTime.tryParse(data['createdAt']?.toString() ?? '');
+            final memberLabel = createdAt != null
+                ? '${_shortMonth(createdAt.month)} ${createdAt.year}'
+                : '-';
 
-            // Body
-            Expanded(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.only(bottom: 120),
-                child: Column(
-                  children: [
-                    // Profile Hero
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-                      child: Column(
-                        children: [
-                          Stack(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(4),
-                                decoration: BoxDecoration(
-                                  color: kPrimary.withOpacity(0.2),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Container(
-                                  width: 120,
-                                  height: 120,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: kPrimary.withOpacity(0.15),
-                                    border: Border.all(color: isDark ? const Color(0xFF1D2210) : Colors.white, width: 4),
-                                  ),
-                                  child: const Center(
-                                    child: Icon(
-                                      Icons.person_rounded,
-                                      size: 64,
-                                      color: kPrimary,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                bottom: 4,
-                                right: 4,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: kPrimary,
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(color: isDark ? const Color(0xFF1D2210) : Colors.white, width: 2),
-                                  ),
-                                  child: const Text(
-                                    'ACTIVE',
-                                    style: TextStyle(
-                                      color: Colors.black,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold,
-                                      letterSpacing: 1,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                'Budi Santoso',
-                                style: TextStyle(
-                                  color: textColor,
-                                  fontSize: 24,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: -0.5,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              const Icon(Icons.verified, color: Colors.blue, size: 20),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: kPrimary.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.school, color: Colors.green[800], size: 14),
-                                const SizedBox(width: 6),
-                                Text(
-                                  'STUDENT DRIVER',
-                                  style: TextStyle(
-                                    color: Colors.green[800],
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    letterSpacing: 1,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            'NIM: 12345678',
-                            style: TextStyle(
-                              color: textMutedColor,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Fakultas Matematika dan IPA (FMIPA)',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: textMutedColor,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    // Stats Sub-section
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: _buildStatCard(
-                              title: 'Trips',
-                              value: '142',
-                              isDark: isDark,
-                              textColor: textColor,
-                              textMutedColor: textMutedColor,
-                              cardBg: cardBg,
-                              borderColor: borderColor,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _buildStatCard(
-                              title: 'Rating',
-                              value: '4.9',
-                              icon: Icons.star,
-                              iconColor: Colors.orange,
-                              isDark: isDark,
-                              textColor: textColor,
-                              textMutedColor: textMutedColor,
-                              cardBg: cardBg,
-                              borderColor: borderColor,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _buildStatCard(
-                              title: 'Member',
-                              value: 'Oct 2023',
-                              isDark: isDark,
-                              textColor: textColor,
-                              textMutedColor: textMutedColor,
-                              cardBg: cardBg,
-                              borderColor: borderColor,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 24),
-
-                    // Menu List
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(left: 4, bottom: 12),
-                            child: Text(
-                              'MENU UTAMA',
-                              style: TextStyle(
-                                color: textMutedColor,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                letterSpacing: 1.5,
-                              ),
-                            ),
-                          ),
-                          _buildMenuItem(
-                            icon: Icons.person_outline,
-                            title: 'Edit Profil',
-                            isDark: isDark,
-                            textColor: textColor,
-                            textMutedColor: textMutedColor,
-                            onTap: () {},
-                          ),
-                          _buildMenuItem(
-                            icon: Icons.notifications_none_outlined,
-                            title: 'Notifikasi & Pesan',
-                            isDark: isDark,
-                            textColor: textColor,
-                            textMutedColor: textMutedColor,
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (context) => const NotificationsScreen()),
-                              );
-                            },
-                          ),
-                          _buildMenuItem(
-                            icon: Icons.account_balance_wallet_outlined,
-                            title: 'Dompet & Tarik Tunai',
-                            isDark: isDark,
-                            textColor: textColor,
-                            textMutedColor: textMutedColor,
-                          ),
-                          _buildMenuItem(
-                            icon: Icons.description_outlined,
-                            title: 'Dokumen Kendaraan',
-                            subtitle: 'KTM, SIM, STNK',
-                            isDark: isDark,
-                            textColor: textColor,
-                            textMutedColor: textMutedColor,
-                          ),
-                          _buildMenuItem(
-                            icon: Icons.bar_chart,
-                            title: 'Riwayat Performa',
-                            isDark: isDark,
-                            textColor: textColor,
-                            textMutedColor: textMutedColor,
-                          ),
-                          _buildMenuItem(
-                            icon: Icons.help_outline,
-                            title: 'Bantuan',
-                            isDark: isDark,
-                            textColor: textColor,
-                            textMutedColor: textMutedColor,
-                          ),
-                          _buildMenuItem(
-                            icon: Icons.settings_outlined,
-                            title: 'Pengaturan',
-                            isDark: isDark,
-                            textColor: textColor,
-                            textMutedColor: textMutedColor,
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    // Logout Button
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-                      child: InkWell(
-                        onTap: () {
-                          Navigator.pushAndRemoveUntil(
-                            context,
-                            MaterialPageRoute(builder: (context) => const LoginScreen()),
-                            (route) => false,
-                          );
-                        },
-                        borderRadius: BorderRadius.circular(16),
+            return Column(
+              children: [
+                // Header
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                  child: Row(
+                    children: [
+                      InkWell(
+                        onTap: widget.onBack,
+                        borderRadius: BorderRadius.circular(20),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          decoration: BoxDecoration(
-                            border: Border.all(color: Colors.red.withOpacity(0.3), width: 2),
-                            borderRadius: BorderRadius.circular(16),
-                            color: isDark ? Colors.red.withOpacity(0.05) : Colors.red.shade50,
-                          ),
+                          width: 40,
+                          height: 40,
                           alignment: Alignment.center,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
+                          child: Icon(Icons.arrow_back, color: textColor),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          'Profil Driver',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 40),
+                    ],
+                  ),
+                ),
+
+                // Body
+                Expanded(
+                  child: SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.only(bottom: 120),
+                    child: Column(
+                      children: [
+                        // Profile Hero
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                          child: Column(
                             children: [
-                              Icon(Icons.logout, color: Colors.red[500]),
-                              const SizedBox(width: 8),
+                              Stack(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(4),
+                                    decoration: BoxDecoration(
+                                      color: kPrimary.withValues(alpha: 0.2),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Container(
+                                      width: 112,
+                                      height: 112,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: kPrimary.withValues(alpha: 0.15),
+                                        border: Border.all(
+                                          color: isDark
+                                              ? const Color(0xFF1D2210)
+                                              : Colors.white,
+                                          width: 4,
+                                        ),
+                                      ),
+                                      child: const Center(
+                                        child: Icon(
+                                          Icons.person_rounded,
+                                          size: 58,
+                                          color: kPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    bottom: 4,
+                                    right: 4,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: kPrimary,
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: isDark
+                                              ? const Color(0xFF1D2210)
+                                              : Colors.white,
+                                          width: 2,
+                                        ),
+                                      ),
+                                      child: const Text(
+                                        'ACTIVE',
+                                        style: TextStyle(
+                                          color: Colors.black,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          letterSpacing: 1,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 16),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      name,
+                                      style: TextStyle(
+                                        color: textColor,
+                                        fontSize: 22,
+                                        fontWeight: FontWeight.bold,
+                                        letterSpacing: -0.5,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (isVerified) ...[
+                                    const SizedBox(width: 8),
+                                    const Icon(Icons.verified,
+                                        color: Colors.blue, size: 20),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: kPrimary.withValues(alpha: 0.18),
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.school,
+                                        color: isDark
+                                            ? kPrimary
+                                            : const Color(0xFF3F6212),
+                                        size: 14),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'STUDENT DRIVER',
+                                      style: TextStyle(
+                                        color: isDark
+                                            ? kPrimary
+                                            : const Color(0xFF3F6212),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        letterSpacing: 1,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 12),
                               Text(
-                                'Keluar Sesi',
+                                'NIM: $nim · $faculty',
+                                textAlign: TextAlign.center,
                                 style: TextStyle(
-                                  color: Colors.red[500],
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
+                                  color: textMutedColor,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Motor: $vehicleBrand${vehicleYear != '-' ? ' ($vehicleYear)' : ''} · $vehiclePlate',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: textMutedColor,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ],
                           ),
                         ),
-                      ),
+
+                        // Stats Sub-section
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _buildStatCard(
+                                  title: 'Trips',
+                                  value: '$totalTrips',
+                                  isDark: isDark,
+                                  textColor: textColor,
+                                  textMutedColor: textMutedColor,
+                                  cardBg: cardBg,
+                                  borderColor: borderColor,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _buildStatCard(
+                                  title: 'Rating',
+                                  value: rating > 0 ? rating.toStringAsFixed(1) : '-',
+                                  icon: Icons.star,
+                                  iconColor: Colors.orange,
+                                  isDark: isDark,
+                                  textColor: textColor,
+                                  textMutedColor: textMutedColor,
+                                  cardBg: cardBg,
+                                  borderColor: borderColor,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _buildStatCard(
+                                  title: 'Member',
+                                  value: memberLabel,
+                                  isDark: isDark,
+                                  textColor: textColor,
+                                  textMutedColor: textMutedColor,
+                                  cardBg: cardBg,
+                                  borderColor: borderColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        const SizedBox(height: 24),
+
+                        // Menu List
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4, bottom: 12),
+                                child: Text(
+                                  'MENU UTAMA',
+                                  style: TextStyle(
+                                    color: textMutedColor,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 1.5,
+                                  ),
+                                ),
+                              ),
+                              _buildMenuItem(
+                                icon: Icons.two_wheeler_outlined,
+                                title: 'Edit Profil & Data Motor',
+                                subtitle:
+                                    '$vehicleBrand${vehicleYear != '-' ? ' ($vehicleYear)' : ''} · $vehiclePlate',
+                                isDark: isDark,
+                                textColor: textColor,
+                                textMutedColor: textMutedColor,
+                                onTap: () => _showEditVehicleModal(
+                                  context,
+                                  currentName: name,
+                                  currentPhone: phone,
+                                  currentPlate: vehiclePlate,
+                                  currentBrand: vehicleBrand,
+                                  currentYear: vehicleYear,
+                                  cardBg: cardBg,
+                                ),
+                              ),
+                              _buildMenuItem(
+                                icon: Icons.notifications_none_outlined,
+                                title: 'Notifikasi & Pesan',
+                                isDark: isDark,
+                                textColor: textColor,
+                                textMutedColor: textMutedColor,
+                                onTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (context) => const NotificationsScreen(),
+                                    ),
+                                  );
+                                },
+                              ),
+                              _buildMenuItem(
+                                icon: Icons.account_balance_wallet_outlined,
+                                title: 'Dompet & Tarik Tunai',
+                                isDark: isDark,
+                                textColor: textColor,
+                                textMutedColor: textMutedColor,
+                                onTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (context) =>
+                                          WalletScreen(onBack: () => Navigator.pop(context)),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        // Logout Button
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+                          child: InkWell(
+                            onTap: () async {
+                              await FirebaseAuth.instance.signOut();
+                              if (!context.mounted) return;
+                              Navigator.pushAndRemoveUntil(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => const LoginScreen(),
+                                ),
+                                (route) => false,
+                              );
+                            },
+                            borderRadius: BorderRadius.circular(16),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              decoration: BoxDecoration(
+                                border: Border.all(
+                                  color: Colors.red.withValues(alpha: 0.3),
+                                  width: 2,
+                                ),
+                                borderRadius: BorderRadius.circular(16),
+                                color: isDark
+                                    ? Colors.red.withValues(alpha: 0.05)
+                                    : Colors.red.shade50,
+                              ),
+                              alignment: Alignment.center,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.logout, color: Colors.red[500]),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'Keluar Sesi',
+                                    style: TextStyle(
+                                      color: Colors.red[500],
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         ),
       ),
     );
+  }
+
+  String _shortMonth(int month) {
+    const names = [
+      '',
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'Mei',
+      'Jun',
+      'Jul',
+      'Agu',
+      'Sep',
+      'Okt',
+      'Nov',
+      'Des',
+    ];
+    if (month < 1 || month > 12) return '';
+    return names[month];
   }
 
   Widget _buildStatCard({
@@ -390,12 +607,15 @@ class DriverProfileScreen extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Text(
-                value,
-                style: TextStyle(
-                  color: textColor,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
+              Flexible(
+                child: Text(
+                  value,
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               if (icon != null) ...[
@@ -429,11 +649,14 @@ class DriverProfileScreen extends StatelessWidget {
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                color: kPrimary.withOpacity(0.15),
+                color: kPrimary.withValues(alpha: 0.15),
                 shape: BoxShape.circle,
               ),
               alignment: Alignment.center,
-              child: Icon(icon, color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF334155)),
+              child: Icon(
+                icon,
+                color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF334155),
+              ),
             ),
             const SizedBox(width: 16),
             Expanded(
@@ -454,10 +677,10 @@ class DriverProfileScreen extends StatelessWidget {
                       subtitle,
                       style: TextStyle(
                         color: textMutedColor,
-                        fontSize: 10,
+                        fontSize: 11,
                       ),
                     ),
-                  ]
+                  ],
                 ],
               ),
             ),

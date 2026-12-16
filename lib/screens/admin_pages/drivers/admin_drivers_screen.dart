@@ -273,12 +273,12 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                             const SizedBox(height: 8),
                             _buildDetailRow(Icons.school_outlined, 'Fakultas', facultyDisplayName(user.facultas), textPrimary),
                           ],
-                          if (user.vehiclePlate != null || user.vehicleBrand != null) ...[
+                          if (user.vehiclePlate != null || user.vehicleBrand != null || user.vehicleYear != null) ...[
                             const SizedBox(height: 8),
                             _buildDetailRow(
                               Icons.two_wheeler_outlined,
                               'Kendaraan',
-                              '${user.vehicleBrand ?? ''} • ${user.vehiclePlate ?? ''}',
+                              '${user.vehicleBrand ?? '-'}${user.vehicleYear != null ? ' (${user.vehicleYear})' : ''} • ${user.vehiclePlate ?? '-'}',
                               textPrimary,
                             ),
                           ],
@@ -350,6 +350,48 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                       ),
                     ),
 
+                    if (user.isDriver) ...[
+                      const SizedBox(height: 20),
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: Colors.grey.withValues(alpha: 0.2)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.two_wheeler_rounded,
+                                  size: 18,
+                                  color: AdminTheme.accentText(isDark),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Foto BK / Plat Motor',
+                                  style: TextStyle(
+                                    color: textPrimary,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${user.vehicleBrand ?? '-'}${user.vehicleYear != null ? ' (${user.vehicleYear})' : ''} • ${user.vehiclePlate ?? '-'}',
+                              style: const TextStyle(color: Colors.grey, fontSize: 11),
+                            ),
+                            const SizedBox(height: 12),
+                            _buildVehiclePlateImageWidget(user),
+                          ],
+                        ),
+                      ),
+                    ],
+
                     const SizedBox(height: 20),
 
                     // Section: Penerapan Harga / Tarif Khusus Akun oleh Admin
@@ -420,6 +462,50 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
   /// 1. Subkoleksi `users/{uid}/documents/{docType}` (base64) jika ktmStorage == 'firestore'
   /// 2. Field `ktmUrl` / `ktpUrl` jika tersimpan di Firebase Storage
   /// 3. Fallback placeholder jika belum mengunggah
+  Widget _buildVehiclePlateImageWidget(UserModel user) {
+    final hasUrl = user.vehiclePlatePhotoUrl != null &&
+        user.vehiclePlatePhotoUrl!.trim().isNotEmpty;
+    if (hasUrl) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: AspectRatio(
+          aspectRatio: 16 / 9,
+          child: Image.network(
+            user.vehiclePlatePhotoUrl!,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) =>
+                _buildPlaceholderPhoto('Gagal memuat foto BK motor'),
+          ),
+        ),
+      );
+    }
+
+    return FutureBuilder<Uint8List?>(
+      future: _adminService.getUserDocumentBase64(user.uid, 'vehicle_plate'),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const SizedBox(
+            height: 140,
+            child: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (snapshot.hasData && snapshot.data != null) {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Image.memory(
+                snapshot.data!,
+                fit: BoxFit.cover,
+              ),
+            ),
+          );
+        }
+        return _buildPlaceholderPhoto('Foto BK motor belum diunggah');
+      },
+    );
+  }
+
   Widget _buildIdentityImageWidget(UserModel user, String docType) {
     return FutureBuilder<Uint8List?>(
       future: _adminService.getUserDocumentBase64(user.uid, docType),

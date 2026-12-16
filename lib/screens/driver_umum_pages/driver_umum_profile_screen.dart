@@ -20,14 +20,15 @@ class DriverUmumProfileScreen extends StatefulWidget {
 class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
   final DocumentService _docService = DocumentService();
 
-  String _name = 'Agus Prabowo';
-  String _phone = '+62 812-0000-0003';
-  String _nik = '1271012345670001';
-  String _vehiclePlate = 'BK 5678 UMM';
-  String _vehicleBrand = 'Honda Beat';
+  String _name = 'Driver Umum';
+  String _phone = '-';
+  String _nik = '-';
+  String _vehiclePlate = '-';
+  String _vehicleBrand = '-';
+  String _vehicleYear = '-';
   String _photoUrl = '';
-  double _rating = 4.8;
-  int _totalTrips = 512;
+  double _rating = 0.0;
+  int _totalTrips = 0;
   int _walletBalance = 0;
   bool _isVerified = true;
 
@@ -52,8 +53,12 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
             _phone = data['phone'] ?? _phone;
             _nik = data['nik'] ?? _nik;
             _photoUrl = (data['photoUrl'] ?? '').toString().trim();
-            _vehiclePlate = data['vehiclePlate'] ?? profile['vehiclePlate'] ?? _vehiclePlate;
-            _vehicleBrand = data['vehicleBrand'] ?? profile['vehicleBrand'] ?? _vehicleBrand;
+            _vehiclePlate = (data['vehiclePlate'] ?? profile['vehiclePlate'] ?? _vehiclePlate).toString();
+            _vehicleBrand = (data['vehicleBrand'] ?? profile['vehicleBrand'] ?? _vehicleBrand).toString();
+            final rawYear = data['vehicleYear'] ?? profile['vehicleYear'];
+            if (rawYear != null && rawYear.toString().trim().isNotEmpty) {
+              _vehicleYear = rawYear.toString();
+            }
             _rating = (data['rating'] as num?)?.toDouble() ?? (profile['rating'] as num?)?.toDouble() ?? _rating;
             _totalTrips = (data['totalTrips'] as num?)?.toInt() ?? (profile['totalTrips'] as num?)?.toInt() ?? _totalTrips;
             _isVerified = data['isVerified'] ?? true;
@@ -270,6 +275,15 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
                             style: TextStyle(
                               color: textMutedColor,
                               fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Motor: $_vehicleBrand${_vehicleYear != '-' ? ' ($_vehicleYear)' : ''}',
+                            style: TextStyle(
+                              color: textMutedColor,
+                              fontSize: 12,
                               fontWeight: FontWeight.w500,
                             ),
                           ),
@@ -761,8 +775,9 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
   ) {
     final nameCtrl = TextEditingController(text: _name);
     final phoneCtrl = TextEditingController(text: _phone);
-    final plateCtrl = TextEditingController(text: _vehiclePlate);
-    final brandCtrl = TextEditingController(text: _vehicleBrand);
+    final plateCtrl = TextEditingController(text: _vehiclePlate == '-' ? '' : _vehiclePlate);
+    final brandCtrl = TextEditingController(text: _vehicleBrand == '-' ? '' : _vehicleBrand);
+    final yearCtrl = TextEditingController(text: _vehicleYear == '-' ? '' : _vehicleYear);
 
     showModalBottomSheet(
       context: context,
@@ -793,17 +808,28 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
                   Expanded(
                     child: TextField(
                       controller: plateCtrl,
-                      decoration: const InputDecoration(labelText: 'Nomor Plat Motor', border: OutlineInputBorder()),
+                      textCapitalization: TextCapitalization.characters,
+                      decoration: const InputDecoration(labelText: 'Nomor BK / Plat Motor', border: OutlineInputBorder()),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: TextField(
                       controller: brandCtrl,
-                      decoration: const InputDecoration(labelText: 'Merk Motor', border: OutlineInputBorder()),
+                      decoration: const InputDecoration(labelText: 'Nama / Merk Motor', border: OutlineInputBorder()),
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: yearCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Tahun Pembuatan Motor',
+                  hintText: 'Contoh: 2022',
+                  border: OutlineInputBorder(),
+                ),
               ),
               const SizedBox(height: 20),
               SizedBox(
@@ -817,19 +843,24 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
                   ),
                   onPressed: () async {
                     final user = FirebaseAuth.instance.currentUser;
+                    final parsedYear = int.tryParse(yearCtrl.text.trim());
+                    final cleanPlate = plateCtrl.text.trim().toUpperCase();
+                    final cleanBrand = brandCtrl.text.trim();
                     if (user != null) {
                       await FirebaseFirestore.instance.collection('users').doc(user.uid).update({
                         'name': nameCtrl.text.trim(),
                         'phone': phoneCtrl.text.trim(),
-                        'vehiclePlate': plateCtrl.text.trim(),
-                        'vehicleBrand': brandCtrl.text.trim(),
+                        'vehiclePlate': cleanPlate,
+                        'vehicleBrand': cleanBrand,
+                        'vehicleYear': ?parsedYear,
                         'updatedAt': DateTime.now().toIso8601String(),
                       });
                       setState(() {
                         _name = nameCtrl.text.trim();
                         _phone = phoneCtrl.text.trim();
-                        _vehiclePlate = plateCtrl.text.trim();
-                        _vehicleBrand = brandCtrl.text.trim();
+                        _vehiclePlate = cleanPlate.isEmpty ? '-' : cleanPlate;
+                        _vehicleBrand = cleanBrand.isEmpty ? '-' : cleanBrand;
+                        if (parsedYear != null) _vehicleYear = '$parsedYear';
                       });
                     }
                     if (!ctx.mounted) return;

@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:latlong2/latlong.dart';
 import 'map_route_service.dart';
+import 'notification_service.dart';
 
 class _DriverCandidate {
   final String uid;
@@ -313,7 +314,7 @@ class RideDispatchService {
     final orderRef = _db.collection('orders').doc(orderId);
     final driverRef = _db.collection('users').doc(driverId);
 
-    return _db.runTransaction<bool>((tx) async {
+    final accepted = await _db.runTransaction<bool>((tx) async {
       final snap = await tx.get(orderRef);
       if (!snap.exists) return false;
       final data = snap.data() ?? {};
@@ -352,6 +353,17 @@ class RideDispatchService {
       );
       return true;
     });
+
+    if (accepted) {
+      await NotificationService.addNotification(
+        uid: driverId,
+        title: 'Pesanan Antar Diterima',
+        body: 'Anda mengambil pesanan antar #$orderId. Segera jemput penumpang di titik pickup.',
+        type: 'order',
+        relatedId: orderId,
+      );
+    }
+    return accepted;
   }
 
   /// Driver menolak pesanan antar -> otomatis diteruskan ke driver terdekat/aktif berikutnya.
@@ -439,6 +451,14 @@ class RideDispatchService {
       SetOptions(merge: true),
     );
     await batch.commit();
+
+    await NotificationService.addNotification(
+      uid: driverId,
+      title: 'Perjalanan Antar Selesai',
+      body: 'Pesanan antar #$orderId telah selesai dan tercatat di riwayat perjalanan Anda.',
+      type: 'earning',
+      relatedId: orderId,
+    );
   }
 
   /// Penumpang membatalkan pesanan antar saat masih mencari driver.

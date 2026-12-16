@@ -21,6 +21,9 @@ class UserModel {
   final String? nik;
   final String? vehiclePlate;
   final String? vehicleBrand;
+  final int? vehicleYear;
+  final String? vehiclePlatePhotoUrl;
+  final String? vehiclePlateStorage;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -45,11 +48,18 @@ class UserModel {
     this.nik,
     this.vehiclePlate,
     this.vehicleBrand,
+    this.vehicleYear,
+    this.vehiclePlatePhotoUrl,
+    this.vehiclePlateStorage,
     required this.createdAt,
     required this.updatedAt,
   });
 
   factory UserModel.fromMap(Map<String, dynamic> data, String docId) {
+    final rawYear = data['vehicleYear'];
+    final parsedYear = rawYear is num
+        ? rawYear.toInt()
+        : int.tryParse(rawYear?.toString() ?? '');
     return UserModel(
       uid: docId,
       name: data['name'] ?? '',
@@ -71,6 +81,9 @@ class UserModel {
       nik: data['nik'],
       vehiclePlate: data['vehiclePlate'],
       vehicleBrand: data['vehicleBrand'],
+      vehicleYear: parsedYear,
+      vehiclePlatePhotoUrl: data['vehiclePlatePhotoUrl'],
+      vehiclePlateStorage: data['vehiclePlateStorage'],
       createdAt: data['createdAt'] is DateTime
           ? data['createdAt']
           : DateTime.tryParse(data['createdAt']?.toString() ?? '') ?? DateTime.now(),
@@ -101,6 +114,9 @@ class UserModel {
       'nik': nik,
       'vehiclePlate': vehiclePlate,
       'vehicleBrand': vehicleBrand,
+      'vehicleYear': vehicleYear,
+      'vehiclePlatePhotoUrl': vehiclePlatePhotoUrl,
+      'vehiclePlateStorage': vehiclePlateStorage,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
     };
@@ -121,6 +137,11 @@ class UserModel {
     bool? isActive,
     double? rating,
     int? totalTrips,
+    String? vehiclePlate,
+    String? vehicleBrand,
+    int? vehicleYear,
+    String? vehiclePlatePhotoUrl,
+    String? vehiclePlateStorage,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -139,6 +160,15 @@ class UserModel {
       isActive: isActive ?? this.isActive,
       rating: rating ?? this.rating,
       totalTrips: totalTrips ?? this.totalTrips,
+      ktmUrl: ktmUrl,
+      ktmStorage: ktmStorage,
+      ktpUrl: ktpUrl,
+      nik: nik,
+      vehiclePlate: vehiclePlate ?? this.vehiclePlate,
+      vehicleBrand: vehicleBrand ?? this.vehicleBrand,
+      vehicleYear: vehicleYear ?? this.vehicleYear,
+      vehiclePlatePhotoUrl: vehiclePlatePhotoUrl ?? this.vehiclePlatePhotoUrl,
+      vehiclePlateStorage: vehiclePlateStorage ?? this.vehiclePlateStorage,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -167,6 +197,7 @@ class DriverProfileModel {
   final String vehicleType; // motor, mobil
   final String vehiclePlate;
   final String vehicleBrand;
+  final int? vehicleYear;
   final String? simNumber;
   final String? stnkNumber;
   final String? ktmNumber;
@@ -181,6 +212,7 @@ class DriverProfileModel {
     required this.vehicleType,
     required this.vehiclePlate,
     required this.vehicleBrand,
+    this.vehicleYear,
     this.simNumber,
     this.stnkNumber,
     this.ktmNumber,
@@ -192,11 +224,16 @@ class DriverProfileModel {
   });
 
   factory DriverProfileModel.fromMap(Map<String, dynamic> data, String docId) {
+    final rawYear = data['vehicleYear'];
+    final parsedYear = rawYear is num
+        ? rawYear.toInt()
+        : int.tryParse(rawYear?.toString() ?? '');
     return DriverProfileModel(
       uid: docId,
       vehicleType: data['vehicleType'] ?? 'motor',
       vehiclePlate: data['vehiclePlate'] ?? '',
       vehicleBrand: data['vehicleBrand'] ?? '',
+      vehicleYear: parsedYear,
       simNumber: data['simNumber'],
       stnkNumber: data['stnkNumber'],
       ktmNumber: data['ktmNumber'],
@@ -215,6 +252,7 @@ class DriverProfileModel {
       'vehicleType': vehicleType,
       'vehiclePlate': vehiclePlate,
       'vehicleBrand': vehicleBrand,
+      'vehicleYear': vehicleYear,
       'simNumber': simNumber,
       'stnkNumber': stnkNumber,
       'ktmNumber': ktmNumber,
@@ -231,6 +269,7 @@ class DriverProfileModel {
     String? vehicleType,
     String? vehiclePlate,
     String? vehicleBrand,
+    int? vehicleYear,
     String? simNumber,
     String? stnkNumber,
     String? ktmNumber,
@@ -245,6 +284,7 @@ class DriverProfileModel {
       vehicleType: vehicleType ?? this.vehicleType,
       vehiclePlate: vehiclePlate ?? this.vehiclePlate,
       vehicleBrand: vehicleBrand ?? this.vehicleBrand,
+      vehicleYear: vehicleYear ?? this.vehicleYear,
       simNumber: simNumber ?? this.simNumber,
       stnkNumber: stnkNumber ?? this.stnkNumber,
       ktmNumber: ktmNumber ?? this.ktmNumber,
