@@ -80,6 +80,7 @@ class _HomeScreenState extends State<HomeScreen>
   String _userPhotoUrl = '';
   int _walletBalance = 0;
   int _coinBalance = 0;
+  StreamSubscription<User?>? _authSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
 
@@ -112,9 +113,11 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _loadUserData() {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
+    void attachForUser(User? user) {
       _userSub?.cancel();
+      _walletSub?.cancel();
+      if (user == null) return;
+
       _userSub = FirebaseFirestore.instance
           .collection('users')
           .doc(user.uid)
@@ -130,15 +133,16 @@ class _HomeScreenState extends State<HomeScreen>
                   }
                   if (data['facultas'] != null &&
                       (data['facultas'] as String).isNotEmpty) {
-                    _userFaculty = facultyDisplayName(data['facultas'] as String);
+                    _userFaculty = facultyDisplayName(
+                      data['facultas'] as String,
+                    );
                   }
                   _userPhotoUrl = (data['photoUrl'] ?? '').toString().trim();
                 });
               }
             }
-          });
+          }, onError: (_) {});
 
-      _walletSub?.cancel();
       _walletSub = FirebaseFirestore.instance
           .collection('wallets')
           .doc(user.uid)
@@ -151,8 +155,12 @@ class _HomeScreenState extends State<HomeScreen>
                 _coinBalance = (data?['coins'] as num?)?.toInt() ?? 0;
               });
             }
-          });
+          }, onError: (_) {});
     }
+
+    attachForUser(FirebaseAuth.instance.currentUser);
+    _authSub?.cancel();
+    _authSub = FirebaseAuth.instance.authStateChanges().listen(attachForUser);
   }
 
   Future<void> _initStudentGps() async {
@@ -214,6 +222,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _authSub?.cancel();
     _userSub?.cancel();
     _walletSub?.cancel();
     _gpsStreamSub?.cancel();
@@ -715,7 +724,12 @@ class _HomeScreenState extends State<HomeScreen>
                 const Spacer(),
                 _buildWalletAction(
                   Icons.add_rounded,
-                  onTap: () => showTopUpModal(context),
+                  onTap: () async {
+                    final updated = await showTopUpModal(context);
+                    if (updated != null && mounted) {
+                      setState(() => _walletBalance = updated);
+                    }
+                  },
                 ),
                 const SizedBox(width: 8),
                 _buildWalletAction(
@@ -1126,7 +1140,7 @@ class _HomeScreenState extends State<HomeScreen>
             final shortName = parts.length > 1 && parts[1].isNotEmpty
                 ? '${parts[0]} ${parts[1][0]}.'
                 : parts[0];
-            final ratingVal = (data['rating'] as num?)?.toDouble() ?? 5.0;
+            final ratingVal = (data['rating'] as num?)?.toDouble() ?? 0.0;
             final dLat = (data['lastLat'] as num?)?.toDouble();
             final dLng = (data['lastLng'] as num?)?.toDouble();
             final pos = (dLat != null && dLng != null)
@@ -1138,7 +1152,7 @@ class _HomeScreenState extends State<HomeScreen>
 
             drivers.add({
               'name': shortName,
-              'rating': (ratingVal > 0 ? ratingVal : 5.0).toStringAsFixed(1),
+              'rating': ratingVal > 0 ? ratingVal.toStringAsFixed(1) : 'Baru',
               'dist': '${distKm.toStringAsFixed(1)} km (~$eta mnt)',
               'landmark': 'Gedung Biro Rektor USU',
             });

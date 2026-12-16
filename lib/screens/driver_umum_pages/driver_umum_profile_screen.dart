@@ -345,7 +345,9 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
                           Expanded(
                             child: _buildStatCard(
                               title: 'Rating',
-                              value: _rating.toStringAsFixed(1),
+                              value: _rating > 0
+                                  ? _rating.toStringAsFixed(1)
+                                  : '-',
                               icon: Icons.star,
                               iconColor: Colors.orange,
                               isDark: isDark,

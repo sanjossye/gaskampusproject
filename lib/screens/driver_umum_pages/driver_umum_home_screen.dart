@@ -53,6 +53,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   String _verificationStatus = 'pending';
   String _verificationNote = '';
   bool _profileLoaded = false;
+  String? _boundDriverUid;
 
   bool get _canTakeOrders =>
       _isActive && _isVerified && _verificationStatus == 'approved';
@@ -77,11 +78,14 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _boundDriverUid = FirebaseAuth.instance.currentUser?.uid;
     _listenToFirebaseData();
     _initDeviceGps();
     _presenceTimer = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) => _syncPresence(),
+      const Duration(seconds: 45),
+      (_) {
+        if (_effectiveOnline) _syncPresence();
+      },
     );
     _onlineHoursTimer = Timer.periodic(
       const Duration(minutes: 1),
@@ -96,17 +100,17 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
 
   Future<void> _syncPresence() async {
     if (!_profileLoaded) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || (_boundDriverUid != null && uid != _boundDriverUid)) {
+      return;
+    }
     await _dispatch.syncDriverPresence(
+      driverUid: _boundDriverUid,
       isOnline: _effectiveOnline,
       canTakeOrders: _canTakeOrders,
       position: _driverGps,
-      role: 'driver_umum',
-      name: _driverName,
-      vehicleBrand: _vehicleBrand,
-      vehiclePlate: _vehiclePlate,
     );
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null && _activeOrderId != null && _activeOrderId!.isNotEmpty) {
+    if (_activeOrderId != null && _activeOrderId!.isNotEmpty) {
       await MapRouteService.syncDriverLocation(
         driverId: uid,
         position: _driverGps,
@@ -158,16 +162,13 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     _walletSub?.cancel();
     _gpsStreamSub?.cancel();
     final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null) {
+    if (uid != null && (_boundDriverUid == null || uid == _boundDriverUid)) {
       DriverShiftService.recordOnlineStateChange(uid, false);
     }
     _dispatch.syncDriverPresence(
+      driverUid: _boundDriverUid,
       isOnline: false,
       position: _driverGps,
-      role: 'driver_umum',
-      name: _driverName,
-      vehicleBrand: _vehicleBrand,
-      vehiclePlate: _vehiclePlate,
     );
     super.dispose();
   }

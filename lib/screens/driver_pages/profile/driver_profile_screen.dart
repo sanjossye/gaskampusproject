@@ -1,9 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../../../main.dart';
 import '../../../models/user_model.dart';
 import '../../../services/zone_service.dart';
 import '../../login_screen.dart';
+import '../../main_pages/home_screen.dart';
+import '../../main_pages/jadwal_kuliah_screen.dart';
 import '../../notifications_screen.dart';
 import '../../wallet_screen.dart';
 
@@ -19,6 +22,41 @@ class DriverProfileScreen extends StatefulWidget {
 }
 
 class _DriverProfileScreenState extends State<DriverProfileScreen> {
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _userStream;
+
+  @override
+  void initState() {
+    super.initState();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _userStream = FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .snapshots()
+          .asBroadcastStream();
+    }
+  }
+
+  Future<void> _switchToPassengerMode() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      // Matikan status online driver saat beralih ke Mode Pelanggan
+      // (role di Firestore tetap 'driver_kampus' agar bisa kembali kapan saja)
+      try {
+        await FirebaseFirestore.instance.collection('users').doc(uid).set({
+          'isOnline': false,
+          'updatedAt': DateTime.now().toIso8601String(),
+        }, SetOptions(merge: true));
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const HomeScreen()),
+      (route) => false,
+    );
+  }
+
   void _showEditVehicleModal(
     BuildContext context, {
     required String currentName,
@@ -162,15 +200,12 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     final textMutedColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
     final cardBg = isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC);
     final borderColor = isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
-    final uid = FirebaseAuth.instance.currentUser?.uid;
 
     return Container(
       color: bgColor,
       child: SafeArea(
         child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: uid != null
-              ? FirebaseFirestore.instance.collection('users').doc(uid).snapshots()
-              : const Stream.empty(),
+          stream: _userStream ?? const Stream.empty(),
           builder: (context, snapshot) {
             final data = snapshot.data?.data() ?? {};
             final profile = (data['driverProfile'] as Map<String, dynamic>?) ?? {};
@@ -431,6 +466,87 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                           ),
                         ),
 
+                        const SizedBox(height: 20),
+
+                        // Switch Mode Pelanggan (Fitur Khas Driver Mahasiswa)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: InkWell(
+                            onTap: _switchToPassengerMode,
+                            borderRadius: BorderRadius.circular(18),
+                            child: Container(
+                              padding: const EdgeInsets.all(16),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1A1A1A),
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: kPrimary.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      color: kPrimary.withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: const Icon(
+                                      Icons.swap_horiz_rounded,
+                                      color: kPrimary,
+                                      size: 24,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  const Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Pindah ke Mode Pelanggan',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        SizedBox(height: 2),
+                                        Text(
+                                          'Pesan ojek, GasMakan, atau GasTitip sebagai Mahasiswa',
+                                          style: TextStyle(
+                                            color: Color(0xFF94A3B8),
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: kPrimary,
+                                      borderRadius: BorderRadius.circular(99),
+                                    ),
+                                    child: const Text(
+                                      'Pindah',
+                                      style: TextStyle(
+                                        color: Colors.black,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+
                         const SizedBox(height: 24),
 
                         // Menu List
@@ -450,6 +566,24 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                                     letterSpacing: 1.5,
                                   ),
                                 ),
+                              ),
+                              _buildMenuItem(
+                                icon: Icons.calendar_month_outlined,
+                                title: 'Kelola Jadwal Kuliah (One-Way)',
+                                subtitle:
+                                    'Atur jadwal Senin–Jumat untuk rekomendasi jam narik',
+                                isDark: isDark,
+                                textColor: textColor,
+                                textMutedColor: textMutedColor,
+                                onTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          const JadwalKuliahScreen(),
+                                    ),
+                                  );
+                                },
                               ),
                               _buildMenuItem(
                                 icon: Icons.two_wheeler_outlined,
@@ -486,7 +620,8 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                               ),
                               _buildMenuItem(
                                 icon: Icons.account_balance_wallet_outlined,
-                                title: 'Dompet & Tarik Tunai',
+                                title: 'Dompet & Tarik Tunai (Komisi 10%)',
+                                subtitle: 'Pendapatan bersih 90% khusus Driver Mahasiswa',
                                 isDark: isDark,
                                 textColor: textColor,
                                 textMutedColor: textMutedColor,
@@ -500,6 +635,23 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                                   );
                                 },
                               ),
+                              _buildMenuItem(
+                                icon: isDark
+                                    ? Icons.light_mode_outlined
+                                    : Icons.dark_mode_outlined,
+                                title: 'Mode Tampilan',
+                                subtitle: isDark
+                                    ? 'Tema Gelap Aktif · Ketuk untuk Terang'
+                                    : 'Tema Terang Aktif · Ketuk untuk Gelap',
+                                isDark: isDark,
+                                textColor: textColor,
+                                textMutedColor: textMutedColor,
+                                onTap: () {
+                                  themeNotifier.value = isDark
+                                      ? ThemeMode.light
+                                      : ThemeMode.dark;
+                                },
+                              ),
                             ],
                           ),
                         ),
@@ -509,6 +661,20 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
                           child: InkWell(
                             onTap: () async {
+                              final currentUid =
+                                  FirebaseAuth.instance.currentUser?.uid;
+                              if (currentUid != null) {
+                                try {
+                                  await FirebaseFirestore.instance
+                                      .collection('users')
+                                      .doc(currentUid)
+                                      .set({
+                                        'isOnline': false,
+                                        'updatedAt':
+                                            DateTime.now().toIso8601String(),
+                                      }, SetOptions(merge: true));
+                                } catch (_) {}
+                              }
                               await FirebaseAuth.instance.signOut();
                               if (!context.mounted) return;
                               Navigator.pushAndRemoveUntil(

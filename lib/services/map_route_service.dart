@@ -63,6 +63,21 @@ class DriverGpsResult {
   });
 }
 
+/// Hasil rekomendasi pencarian tempat (lokal Medan/USU + Photon/Nominatim live).
+class MapPlaceSuggestion {
+  final String title;
+  final String subtitle;
+  final LatLng position;
+  final bool isOnline;
+
+  const MapPlaceSuggestion({
+    required this.title,
+    required this.subtitle,
+    required this.position,
+    this.isOnline = false,
+  });
+}
+
 /// Service Geospatial, Routing Jalan Raya (OSRM), Geofencing Kampus, dan Live GPS
 class MapRouteService {
   /// Pusat Kampus USU Padang Bulan, Medan
@@ -204,6 +219,343 @@ class MapRouteService {
     } catch (_) {}
 
     return resolveCoordinate(address, fallbackZone: fallbackZone);
+  }
+
+  /// Daftar lokasi populer Kampus USU & Medan (termasuk singkatan seperti "kopken").
+  static const List<Map<String, dynamic>> popularCampusAndMedanPlaces = [
+    {
+      'title': 'Fasilkom-TI & Fak. Kedokteran USU',
+      'sub': 'Jl. Universitas No. 9, Kampus USU Medan',
+      'keywords': 'fasilkom ti kedokteran fk usu ilmu komputer',
+      'lat': 3.5620,
+      'lng': 98.6592,
+    },
+    {
+      'title': 'Perpustakaan Pusat & Fak. Teknik USU',
+      'sub': 'Jl. Perpustakaan No. 1, Kampus USU',
+      'keywords': 'perpus perpustakaan teknik ft usu',
+      'lat': 3.5635,
+      'lng': 98.6580,
+    },
+    {
+      'title': 'Politeknik Negeri Medan (Polmed)',
+      'sub': 'Jl. Almamater No. 1, Kampus USU Medan',
+      'keywords': 'polmed politeknik negeri medan',
+      'lat': 3.5650,
+      'lng': 98.6545,
+    },
+    {
+      'title': 'FMIPA & Teknik Elektro/Mesin USU',
+      'sub': 'Jl. Bioteknologi No. 1, Kampus USU',
+      'keywords': 'fmipa mipa elektro mesin usu',
+      'lat': 3.5610,
+      'lng': 98.6545,
+    },
+    {
+      'title': 'Fakultas Vokasi & Pertanian USU',
+      'sub': 'Jl. Prof. A. Sofian No. 3, Kampus USU',
+      'keywords': 'vokasi pertanian fp usu',
+      'lat': 3.5575,
+      'lng': 98.6545,
+    },
+    {
+      'title': 'FISIP & Fak. Ekonomi dan Bisnis USU',
+      'sub': 'Jl. Dr. T. Mansur, Kampus USU Padang Bulan',
+      'keywords': 'fisip feb ekonomi bisnis hukum fh usu',
+      'lat': 3.5575,
+      'lng': 98.6580,
+    },
+    {
+      'title': 'Biro Rektor & Gerbang Pintu 1 USU',
+      'sub': 'Jl. Dr. T. Mansur No. 9, Padang Bulan, Medan',
+      'keywords': 'rektorat biro rektor pintu 1 gerbang usu',
+      'lat': 3.5655,
+      'lng': 98.6565,
+    },
+    {
+      'title': 'Kopi Kenangan - Jl. Dr. Mansyur Medan',
+      'sub': 'Jl. Dr. Mansyur, Padang Bulan, Medan Baru',
+      'keywords': 'kopken kopi kenangan mansyur kafe coffee usu',
+      'lat': 3.5678,
+      'lng': 98.6531,
+    },
+    {
+      'title': 'Kopi Kenangan - Ringroad Medan',
+      'sub': 'Jl. Gagak Hitam / Ringroad, Medan Sunggal',
+      'keywords': 'kopken kopi kenangan ringroad gagak hitam coffee',
+      'lat': 3.5696,
+      'lng': 98.6272,
+    },
+    {
+      'title': 'Kopi Kenangan - Sun Plaza Medan',
+      'sub': 'Sun Plaza Lt. LG, Jl. KH Zainul Arifin, Medan',
+      'keywords': 'kopken kopi kenangan sun plaza mall coffee',
+      'lat': 3.5835,
+      'lng': 98.6716,
+    },
+    {
+      'title': 'Kopi Kenangan - Delipark Mall Podomoro',
+      'sub': 'Delipark Mall, Jl. Putri Hijau No. 1, Medan',
+      'keywords': 'kopken kopi kenangan delipark podomoro mall coffee',
+      'lat': 3.5944,
+      'lng': 98.6746,
+    },
+    {
+      'title': 'Fore Coffee - Jl. Dr. Mansyur Medan',
+      'sub': 'Jl. Dr. Mansyur, Padang Bulan, Medan',
+      'keywords': 'fore coffee kopi mansyur kafe usu',
+      'lat': 3.5672,
+      'lng': 98.6540,
+    },
+    {
+      'title': 'Starbucks - Jl. Dr. Mansyur / Ringroad',
+      'sub': 'Jl. Dr. Mansyur & Ringroad, Medan',
+      'keywords': 'sbux starbucks kopi coffee mansyur',
+      'lat': 3.5702,
+      'lng': 98.6518,
+    },
+    {
+      'title': 'Rumah Sakit USU (RS USU)',
+      'sub': 'Jl. Dr. T. Mansur No. 66, Merdeka, Medan Baru',
+      'keywords': 'rs usu rumah sakit usu mansyur',
+      'lat': 3.5618,
+      'lng': 98.6505,
+    },
+    {
+      'title': 'RS Bhayangkara TK II Medan',
+      'sub': 'Jl. K.H. Wahid Hasyim No. 1, Medan Baru',
+      'keywords': 'rs bhayangkara rumah sakit wahid hasyim',
+      'lat': 3.5744,
+      'lng': 98.6579,
+    },
+    {
+      'title': 'Ringroad City Walks (RCW)',
+      'sub': 'Jl. Ring Road No. 28, Medan Sunggal',
+      'keywords': 'rcw ringroad city walks mall',
+      'lat': 3.5698,
+      'lng': 98.6264,
+    },
+    {
+      'title': 'Sun Plaza Medan',
+      'sub': 'Jl. KH Zainul Arifin No. 7, Medan Polonia',
+      'keywords': 'sun plaza sunplaza mall medan',
+      'lat': 3.5835,
+      'lng': 98.6716,
+    },
+    {
+      'title': 'Delipark Mall Podomoro City',
+      'sub': 'Jl. Guru Patimpus / Putri Hijau, Medan',
+      'keywords': 'delipark podomoro mall medan',
+      'lat': 3.5944,
+      'lng': 98.6746,
+    },
+    {
+      'title': 'Plaza Medan Fair',
+      'sub': 'Jl. Gatot Subroto No. 30, Medan Petisah',
+      'keywords': 'medan fair plaza gatsu mall',
+      'lat': 3.5914,
+      'lng': 98.6615,
+    },
+    {
+      'title': 'Kosan Sumber & Jl. Berdikari',
+      'sub': 'Jalan Berdikari, Padang Bulan, Medan',
+      'keywords': 'kosan sumber berdikari padang bulan',
+      'lat': 3.5502,
+      'lng': 98.6488,
+    },
+    {
+      'title': 'Stasiun Medan',
+      'sub': 'Jl. Stasiun Kereta Api, Kesawan, Medan Barat',
+      'keywords': 'stasiun kereta api medan merdeka walk',
+      'lat': 3.5912,
+      'lng': 98.6775,
+    },
+  ];
+
+  /// Normalisasi singkatan populer (mis. "kopken" -> "kopi kenangan") agar pencarian online & lokal akurat.
+  static String expandPlaceQueryAliases(String rawQuery) {
+    final trimmed = rawQuery.trim();
+    final lower = trimmed.toLowerCase();
+    const aliasMap = <String, String>{
+      'kopken': 'kopi kenangan',
+      'sbux': 'starbucks',
+      'rcw': 'ringroad city walks',
+      'pmf': 'plaza medan fair',
+      'cp': 'centre point medan',
+      'polmed': 'politeknik negeri medan',
+      'perpus': 'perpustakaan pusat usu',
+      'mcd': 'mcdonalds',
+    };
+    var expanded = lower;
+    for (final entry in aliasMap.entries) {
+      if (expanded == entry.key ||
+          expanded.startsWith('${entry.key} ') ||
+          expanded.contains(' ${entry.key}')) {
+        expanded = expanded.replaceAll(entry.key, entry.value);
+      }
+    }
+    return expanded == lower ? trimmed : expanded;
+  }
+
+  /// Pencarian autocomplete tempat secara responsif (kamus lokal Medan/USU + Photon + Nominatim live).
+  static Future<List<MapPlaceSuggestion>> searchPlaces(
+    String rawQuery, {
+    LatLng? nearPos,
+  }) async {
+    final ref = nearPos ?? lastKnownDriverGps?.position ?? defaultKampusCenter;
+    final trimmed = rawQuery.trim();
+    final lower = trimmed.toLowerCase();
+    final expanded = expandPlaceQueryAliases(trimmed);
+    final expandedLower = expanded.toLowerCase();
+
+    if (trimmed.isEmpty) {
+      return popularCampusAndMedanPlaces
+          .take(9)
+          .map(
+            (p) => MapPlaceSuggestion(
+              title: p['title'] as String,
+              subtitle: p['sub'] as String,
+              position: LatLng(p['lat'] as double, p['lng'] as double),
+            ),
+          )
+          .toList();
+    }
+
+    final results = <MapPlaceSuggestion>[];
+
+    // 1. Cocokkan daftar populer lokal Medan & USU secara instan
+    for (final p in popularCampusAndMedanPlaces) {
+      final title = (p['title'] as String).toLowerCase();
+      final sub = (p['sub'] as String).toLowerCase();
+      final kw = (p['keywords'] as String).toLowerCase();
+      final hay = '$title $sub $kw';
+      if (hay.contains(lower) || hay.contains(expandedLower)) {
+        results.add(
+          MapPlaceSuggestion(
+            title: p['title'] as String,
+            subtitle: p['sub'] as String,
+            position: LatLng(p['lat'] as double, p['lng'] as double),
+          ),
+        );
+      }
+    }
+
+    bool isDuplicate(LatLng pos, String title) {
+      final norm = title.toLowerCase().trim();
+      for (final r in results) {
+        if (r.title.toLowerCase().trim() == norm &&
+            distanceInMeters(r.position, pos) < 120) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // 2. Pencarian online Photon Geocoder (prioritas di sekitar Medan/USU)
+    if (trimmed.length >= 2) {
+      try {
+        final queryWithCity = expandedLower.contains('medan') ||
+                expandedLower.contains('usu')
+            ? expanded
+            : '$expanded Medan';
+        final uri = Uri.parse(
+          'https://photon.komoot.io/api/?q=${Uri.encodeComponent(queryWithCity)}'
+          '&lat=${ref.latitude}&lon=${ref.longitude}&limit=8',
+        );
+        final res = await http.get(uri).timeout(const Duration(seconds: 4));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          final features = data['features'] as List<dynamic>? ?? const [];
+          for (final f in features) {
+            final map = f as Map<String, dynamic>;
+            final geom = map['geometry'] as Map<String, dynamic>?;
+            final props = map['properties'] as Map<String, dynamic>? ?? const {};
+            final coords = geom?['coordinates'] as List<dynamic>?;
+            if (coords == null || coords.length < 2) continue;
+            final lng = (coords[0] as num).toDouble();
+            final lat = (coords[1] as num).toDouble();
+            if (!_isInsideIndonesia(lat, lng)) continue;
+
+            final name = (props['name'] ?? props['street'] ?? '').toString().trim();
+            if (name.isEmpty) continue;
+            final parts = <String>[
+              if ((props['street'] ?? '').toString().trim().isNotEmpty &&
+                  props['street'].toString().trim() != name)
+                props['street'].toString().trim(),
+              if ((props['district'] ?? '').toString().trim().isNotEmpty)
+                props['district'].toString().trim(),
+              if ((props['city'] ?? props['county'] ?? '').toString().trim().isNotEmpty)
+                (props['city'] ?? props['county']).toString().trim(),
+              if ((props['state'] ?? '').toString().trim().isNotEmpty)
+                props['state'].toString().trim(),
+            ];
+            final subtitle = parts.isNotEmpty ? parts.join(', ') : 'Medan, Sumatera Utara';
+            final pos = LatLng(lat, lng);
+            if (!isDuplicate(pos, name)) {
+              results.add(
+                MapPlaceSuggestion(
+                  title: name,
+                  subtitle: subtitle,
+                  position: pos,
+                  isOnline: true,
+                ),
+              );
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 3. Fallback Nominatim OpenStreetMap jika hasil masih sedikit
+      if (results.length < 3) {
+        try {
+          final queryWithCity = expandedLower.contains('medan') ||
+                  expandedLower.contains('usu')
+              ? expanded
+              : '$expanded Medan';
+          final uri = Uri.parse(
+            'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1'
+            '&countrycodes=id&limit=6&q=${Uri.encodeComponent(queryWithCity)}',
+          );
+          final res = await http
+              .get(uri, headers: kIsWeb ? const {} : const {'User-Agent': 'GasKampusApp/1.0'})
+              .timeout(const Duration(seconds: 4));
+          if (res.statusCode == 200) {
+            final list = jsonDecode(res.body) as List<dynamic>;
+            for (final item in list) {
+              final map = item as Map<String, dynamic>;
+              final lat = double.tryParse(map['lat']?.toString() ?? '');
+              final lng = double.tryParse(map['lon']?.toString() ?? '');
+              if (lat == null || lng == null || !_isInsideIndonesia(lat, lng)) {
+                continue;
+              }
+              final display = (map['display_name'] ?? '').toString();
+              final segs = display.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+              final name = (map['name'] ?? (segs.isNotEmpty ? segs.first : expanded)).toString().trim();
+              final sub = segs.length > 1 ? segs.skip(1).take(3).join(', ') : 'Medan, Sumatera Utara';
+              final pos = LatLng(lat, lng);
+              if (name.isNotEmpty && !isDuplicate(pos, name)) {
+                results.add(
+                  MapPlaceSuggestion(
+                    title: name,
+                    subtitle: sub,
+                    position: pos,
+                    isOnline: true,
+                  ),
+                );
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Urutkan hasil yang lebih dekat ke Medan/USU terlebih dahulu
+    results.sort((a, b) {
+      final da = distanceInMeters(ref, a.position);
+      final db = distanceInMeters(ref, b.position);
+      return da.compareTo(db);
+    });
+    return results.take(10).toList();
   }
 
   /// Mendapatkan rute jalan asli via OSRM (OpenStreetMap Routing Machine)
@@ -820,6 +1172,8 @@ class GasKampusLiveMap extends StatefulWidget {
   final List<Marker> markers;
   final VoidCallback? onMapReady;
   final void Function(TapPosition tapPosition, LatLng point)? onTap;
+  final void Function(MapCamera camera, bool hasGesture)? onPositionChanged;
+  final void Function(MapEvent event)? onMapEvent;
 
   const GasKampusLiveMap({
     super.key,
@@ -831,6 +1185,8 @@ class GasKampusLiveMap extends StatefulWidget {
     this.markers = const [],
     this.onMapReady,
     this.onTap,
+    this.onPositionChanged,
+    this.onMapEvent,
   });
 
   @override
@@ -945,6 +1301,8 @@ class _GasKampusLiveMapState extends State<GasKampusLiveMap> {
         minZoom: 11.0,
         maxZoom: 19.0,
         onMapReady: widget.onMapReady,
+        onPositionChanged: widget.onPositionChanged,
+        onMapEvent: widget.onMapEvent,
         onTap: (widget.onTap != null || (kDebugMode && kEnableZoneDebugOverlay))
             ? (tapPos, point) {
                 widget.onTap?.call(tapPos, point);

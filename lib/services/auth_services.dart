@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../models/user_model.dart';
@@ -104,10 +105,19 @@ class AuthService {
       identifiers[normalizeIdentifier(phone)] = 'phone';
     }
 
-    // Cek apakah identifier sudah dipakai
-    for (final entry in identifiers.entries) {
-      final doc = await _loginIndex.doc(entry.key).get();
-      if (doc.exists) {
+    // Cek apakah identifier sudah dipakai secara paralel (lebih cepat daripada berurutan)
+    final identifierEntries = identifiers.entries.toList();
+    final existingDocs = await Future.wait(
+      identifierEntries.map(
+        (entry) => _loginIndex
+            .doc(entry.key)
+            .get()
+            .timeout(const Duration(seconds: 15)),
+      ),
+    );
+    for (int i = 0; i < identifierEntries.length; i++) {
+      if (existingDocs[i].exists) {
+        final entry = identifierEntries[i];
         final label = switch (entry.value) {
           'username' => 'Username',
           'nim' => 'NIM',
@@ -119,11 +129,47 @@ class AuthService {
       }
     }
 
-    // Buat akun di Firebase Auth
-    final cred = await _auth.createUserWithEmailAndPassword(
-      email: email.trim().toLowerCase(),
-      password: password,
-    );
+    // Buat akun di Firebase Auth (atau pulihkan jika registrasi sebelumnya sempat timeout
+    // setelah Auth terbuat tetapi dokumen Firestore belum sempat tersimpan)
+    final cleanEmail = email.trim().toLowerCase();
+    UserCredential cred;
+    try {
+      cred = await _auth
+          .createUserWithEmailAndPassword(
+            email: cleanEmail,
+            password: password,
+          )
+          .timeout(const Duration(seconds: 20));
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'email-already-in-use') {
+        try {
+          final recovered = await _auth
+              .signInWithEmailAndPassword(
+                email: cleanEmail,
+                password: password,
+              )
+              .timeout(const Duration(seconds: 15));
+          final existingProfile = await _users
+              .doc(recovered.user!.uid)
+              .get()
+              .timeout(const Duration(seconds: 12));
+          if (existingProfile.exists) {
+            await _auth.signOut();
+            rethrow;
+          }
+          cred = recovered;
+        } catch (_) {
+          rethrow;
+        }
+      } else {
+        rethrow;
+      }
+    }
+
+    // Pastikan ID token terbaru sudah aktif sebelum menulis batch Firestore
+    try {
+      await cred.user?.getIdToken(true).timeout(const Duration(seconds: 8));
+    } catch (_) {}
 
     final now = DateTime.now();
     final normalizedPhone = (phone != null && phone.isNotEmpty)
@@ -197,7 +243,37 @@ class AuthService {
       });
     }
 
-    await batch.commit();
+    try {
+      await batch.commit().timeout(const Duration(seconds: 20));
+    } catch (_) {
+      // Fallback: tulis dokumen secara paralel jika WriteBatch gagal/timeout
+      final writes = <Future<void>>[
+        _users.doc(user.uid).set(userData, SetOptions(merge: true)),
+        _db.collection('wallets').doc(user.uid).set({
+          'userId': user.uid,
+          'balance': 0,
+          'coins': 0,
+          'updatedAt': now.toIso8601String(),
+        }, SetOptions(merge: true)),
+        if (role == 'driver_kampus' || role == 'driver_umum')
+          _users
+              .doc(user.uid)
+              .collection('driver_profile')
+              .doc('default')
+              .set(
+                userData['driverProfile'] as Map<String, dynamic>,
+                SetOptions(merge: true),
+              ),
+        ...identifiers.entries.map(
+          (entry) => _loginIndex.doc(entry.key).set({
+            'email': user.email,
+            'uid': user.uid,
+            'type': entry.value,
+          }, SetOptions(merge: true)),
+        ),
+      ];
+      await Future.wait(writes).timeout(const Duration(seconds: 20));
+    }
     return user;
   }
 
@@ -243,6 +319,12 @@ class AuthService {
 
   /// Ubah error Firebase Auth jadi pesan yang bisa dibaca user.
   static String readableError(Object e) {
+    if (e is TimeoutException) {
+      return 'Koneksi ke server Firebase terlalu lama (timeout). Pastikan internet stabil lalu coba klik Daftar lagi.';
+    }
+    if (e is FirebaseException && e.code == 'resource-exhausted') {
+      return 'Kuota harian Cloud Firestore pada proyek Firebase sedang habis (resource-exhausted).';
+    }
     if (e is FirebaseAuthException) {
       switch (e.code) {
         case 'invalid-credential':

@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'screens/onboarding_screen.dart';
@@ -18,6 +20,19 @@ Future<void> main() async {
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
+  if (kIsWeb) {
+    // Pisahkan sesi login antar tab browser agar membuka beberapa akun (mis. Mahasiswa,
+    // Driver, Admin) di tab Chrome berbeda tidak saling menimpa sesi login.
+    try {
+      await FirebaseAuth.instance.setPersistence(Persistence.SESSION);
+    } catch (_) {}
+    // Hindari hang/timeout WebChannel Firestore pada Chrome Windows
+    // (yang memicu TimeoutException 30 detik saat daftar/login/transaksi).
+    FirebaseFirestore.instance.settings = const Settings(
+      persistenceEnabled: false,
+      webExperimentalForceLongPolling: true,
+    );
+  }
   FarePricingService.init();
   runApp(const GasKampusApp());
 }

@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../models/user_model.dart';
 import 'notification_service.dart';
+import 'rating_service.dart';
 import 'wallet_service.dart';
 
 /// Service untuk menangani alur perjalanan (Trip) dan kalkulasi keuangan
@@ -396,10 +397,30 @@ class TripService {
     required double rating,
     required List<String> tags,
     String? feedback,
+    String? passengerId,
   }) async {
     final now = DateTime.now().toIso8601String();
-    final reviewRef = _db.collection('reviews').doc('rev_$orderId');
+    String targetUid = (passengerId ?? '').trim();
+    if (targetUid.isEmpty) {
+      try {
+        final orderSnap = await _db.collection('orders').doc(orderId).get();
+        targetUid = (orderSnap.data()?['passengerId'] ?? '').toString().trim();
+      } catch (_) {}
+    }
 
+    if (targetUid.isNotEmpty) {
+      await RatingService().rateUser(
+        targetUid: targetUid,
+        score: rating,
+        orderId: orderId,
+        raterRole: 'driver',
+        note: feedback,
+        tags: tags,
+      );
+      return;
+    }
+
+    final reviewRef = _db.collection('reviews').doc('rev_$orderId');
     await reviewRef.set({
       'orderId': orderId,
       'reviewerId': driverId,
@@ -411,10 +432,10 @@ class TripService {
       'createdAt': now,
     });
 
-    // Tandai di order bahwa driver sudah review
     await _db.collection('orders').doc(orderId).set(
       {
         'driverRated': true,
+        'driverRatedPassenger': true,
         'driverRatingValue': rating,
         'updatedAt': now,
       },

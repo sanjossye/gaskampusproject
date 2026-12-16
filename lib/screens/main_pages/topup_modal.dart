@@ -10,7 +10,7 @@ const Color kPrimary = Color(0xFFC0F637);
 const Color kBgDark = Color(0xFF1D2210);
 const Color kCardDark = Color(0xFF1C2414);
 
-void showTopUpModal(BuildContext context) {
+Future<int?> showTopUpModal(BuildContext context) async {
   final isDark = Theme.of(context).brightness == Brightness.dark;
   final bg = isDark ? kCardDark : Colors.white;
   final tp = isDark ? Colors.white : const Color(0xFF0F172A);
@@ -20,9 +20,10 @@ void showTopUpModal(BuildContext context) {
   final amountCtrl = TextEditingController(text: '50000');
   String selectedMethod = 'QRIS';
   bool isLoading = false;
+  String? errorMessage;
   const quickAmounts = [25000, 50000, 100000, 200000];
 
-  showModalBottomSheet(
+  final resultBalance = await showModalBottomSheet<int>(
     context: context,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
@@ -172,6 +173,33 @@ void showTopUpModal(BuildContext context) {
 
                   const SizedBox(height: 16),
 
+                  if (errorMessage != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.redAccent.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: Colors.redAccent.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Text(
+                          errorMessage!,
+                          style: const TextStyle(
+                            color: Colors.redAccent,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+
                   // Submit button
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -188,25 +216,51 @@ void showTopUpModal(BuildContext context) {
                             ? null
                             : () async {
                                 final user = FirebaseAuth.instance.currentUser;
-                                final amount = int.tryParse(amountCtrl.text) ?? 0;
-                                if (user == null || amount <= 0) return;
+                                final cleanedDigits = amountCtrl.text.replaceAll(
+                                  RegExp(r'[^0-9]'),
+                                  '',
+                                );
+                                final amount = int.tryParse(cleanedDigits) ?? 0;
+                                if (user == null) {
+                                  setModalState(
+                                    () => errorMessage =
+                                        'Sesi login tidak ditemukan. Silakan login ulang.',
+                                  );
+                                  return;
+                                }
+                                if (amount <= 0) {
+                                  setModalState(
+                                    () => errorMessage =
+                                        'Masukkan nominal Top Up lebih dari Rp 0.',
+                                  );
+                                  return;
+                                }
 
-                                setModalState(() => isLoading = true);
+                                setModalState(() {
+                                  isLoading = true;
+                                  errorMessage = null;
+                                });
                                 try {
                                   final newBalance = await WalletService().topUp(
                                     uid: user.uid,
                                     amount: amount,
                                     method: selectedMethod,
                                   );
-                                  AppNotificationStore.add(
-                                    title: 'Top Up GasPay Berhasil',
-                                    message:
-                                        'Top Up +Rp ${WalletService.formatRupiah(amount)} via $selectedMethod berhasil. Saldo saat ini: Rp ${WalletService.formatRupiah(newBalance)}.',
-                                    icon: Icons.account_balance_wallet_rounded,
-                                    color: const Color(0xFF64748B),
+                                  AppNotificationStore.items.insert(
+                                    0,
+                                    AppNotificationItem(
+                                      id: 'notif_${DateTime.now().millisecondsSinceEpoch}',
+                                      title: 'Top Up GasPay Berhasil',
+                                      message:
+                                          'Top Up +Rp ${WalletService.formatRupiah(amount)} via $selectedMethod berhasil. Saldo saat ini: Rp ${WalletService.formatRupiah(newBalance)}.',
+                                      createdAt: DateTime.now(),
+                                      icon: Icons.account_balance_wallet_rounded,
+                                      color: const Color(0xFF16A34A),
+                                    ),
                                   );
+                                  AppNotificationStore.version.value++;
                                   if (!modalCtx.mounted) return;
-                                  Navigator.pop(modalCtx);
+                                  Navigator.pop(modalCtx, newBalance);
                                   if (!context.mounted) return;
                                   Navigator.of(context).push(
                                     MaterialPageRoute(
@@ -230,10 +284,11 @@ void showTopUpModal(BuildContext context) {
                                   );
                                 } catch (e) {
                                   if (!modalCtx.mounted) return;
-                                  setModalState(() => isLoading = false);
-                                  ScaffoldMessenger.of(modalCtx).showSnackBar(
-                                    SnackBar(content: Text('Top Up gagal: $e'), backgroundColor: Colors.redAccent),
-                                  );
+                                  setModalState(() {
+                                    isLoading = false;
+                                    errorMessage =
+                                        'Top Up gagal: ${e.toString().replaceFirst('Exception: ', '')}';
+                                  });
                                 }
                               },
                         child: isLoading
@@ -254,6 +309,8 @@ void showTopUpModal(BuildContext context) {
       );
     },
   );
+  amountCtrl.dispose();
+  return resultBalance;
 }
 
 Widget _buildTopUpOption({

@@ -82,22 +82,43 @@ class WalletService {
     final walletRef = _db.collection('wallets').doc(uid);
     final txRef = walletRef.collection('transactions').doc();
 
-    final newBalance = await _db.runTransaction<int>((transaction) async {
-      final snap = await transaction.get(walletRef);
-      final int currentBalance = (snap.data()?['balance'] as num?)?.toInt() ?? 0;
-      final int newBalance = currentBalance + amount;
+    int newBalance;
+    try {
+      newBalance = await _db.runTransaction<int>((transaction) async {
+        final snap = await transaction.get(walletRef);
+        final int currentBalance = (snap.data()?['balance'] as num?)?.toInt() ?? 0;
+        final int updated = currentBalance + amount;
 
-      transaction.set(
-        walletRef,
-        {
-          'userId': uid,
-          'balance': newBalance,
-          'updatedAt': now,
-        },
-        SetOptions(merge: true),
-      );
+        transaction.set(
+          walletRef,
+          {
+            'userId': uid,
+            'balance': updated,
+            'updatedAt': now,
+          },
+          SetOptions(merge: true),
+        );
 
-      transaction.set(txRef, {
+        transaction.set(txRef, {
+          'transactionId': txRef.id,
+          'walletId': uid,
+          'type': 'topup',
+          'amount': amount,
+          'description': 'Top Up Saldo via $method',
+          'relatedOrderId': null,
+          'createdAt': now,
+        });
+
+        return updated;
+      });
+    } catch (_) {
+      // Fallback atomik bila transaksi web mengalami contention
+      await walletRef.set({
+        'userId': uid,
+        'balance': FieldValue.increment(amount),
+        'updatedAt': now,
+      }, SetOptions(merge: true));
+      await txRef.set({
         'transactionId': txRef.id,
         'walletId': uid,
         'type': 'topup',
@@ -106,19 +127,21 @@ class WalletService {
         'relatedOrderId': null,
         'createdAt': now,
       });
+      final latestSnap = await walletRef.get();
+      newBalance = (latestSnap.data()?['balance'] as num?)?.toInt() ?? amount;
+    }
 
-      return newBalance;
-    });
-
-    await NotificationService.addNotification(
-      uid: uid,
-      title: 'Top Up Saldo Berhasil',
-      body:
-          'Top Up sebesar Rp ${formatRupiah(amount)} via $method berhasil ditambahkan. Saldo GasPay Anda sekarang Rp ${formatRupiah(newBalance)}.',
-      type: 'topup',
-      amount: amount,
-      relatedId: txRef.id,
-    );
+    try {
+      await NotificationService.addNotification(
+        uid: uid,
+        title: 'Top Up Saldo Berhasil',
+        body:
+            'Top Up sebesar Rp ${formatRupiah(amount)} via $method berhasil ditambahkan. Saldo GasPay Anda sekarang Rp ${formatRupiah(newBalance)}.',
+        type: 'topup',
+        amount: amount,
+        relatedId: txRef.id,
+      );
+    } catch (_) {}
 
     return newBalance;
   }

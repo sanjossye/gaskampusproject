@@ -3,8 +3,8 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ── login_index ──────────────────────────────────────────────────────────
-    // Publik boleh baca SATU dokumen (get), tapi TIDAK boleh list/query.
-    // Write hanya untuk user yang sudah login DAN dokumennya berisi uid miliknya.
+    // Publik boleh baca SATU dokumen (get) untuk login berbasis NIM/NIK/username/HP.
+    // Tidak boleh list/query seluruh koleksi.
     match /login_index/{identifier} {
       allow get: if true;
       allow list: if false;
@@ -12,28 +12,11 @@ service cloud.firestore {
                    && request.resource.data.uid == request.auth.uid;
     }
 
-    // ── users/{uid} ──────────────────────────────────────────────────────────
-    // User boleh read/write datanya sendiri.
-    // Admin (cek role di dokumen users/{auth.uid}) boleh read/write semua user
-    // dan subkoleksinya (verifikasi dokumen, status izin narik, notifikasi).
-    match /users/{uid} {
-      allow read, write: if request.auth != null
-                         && (request.auth.uid == uid
-                             || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
-
-      // Sub-collections (driver_profile, schedules, documents, notifications, dll.)
-      match /{subCol}/{docId} {
-        allow read, write: if request.auth != null
-                           && (request.auth.uid == uid
-                               || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
-      }
-    }
-
-    // ── Collection lain (wallets, trips, dll.) ───────────────────────────────
-    // Hanya user yang sudah login.
+    // ── Seluruh koleksi terautentikasi (users, wallets, orders, merchants, reviews, dll.) ──
+    // Semua user yang sudah login dapat membaca daftar driver online,
+    // memperbarui rating, dompet, pesanan, merchant, dan panel admin.
     match /{document=**} {
       allow read, write: if request.auth != null;
     }
   }
 }
-

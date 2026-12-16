@@ -750,8 +750,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final picker = ImagePicker();
     final picked = await picker.pickImage(
       source: ImageSource.gallery,
-      imageQuality: 70,
-      maxWidth: 1280,
+      imageQuality: 55,
+      maxWidth: 1024,
     );
     if (picked == null) return;
 
@@ -772,8 +772,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final picker = ImagePicker();
     final picked = await picker.pickImage(
       source: ImageSource.gallery,
-      imageQuality: 70,
-      maxWidth: 1280,
+      imageQuality: 55,
+      maxWidth: 1024,
     );
     if (picked == null) return;
 
@@ -811,7 +811,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     setState(() {
       _loading = true;
-      _status = 'Memproses...';
+      _status = 'Membuat akun & menyimpan profil...';
     });
 
     try {
@@ -850,7 +850,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             storeCategory: _isMerchant ? _storeCategory : null,
             storeAddress: _isMerchant ? _storeAddressController.text.trim() : null,
           )
-          .timeout(const Duration(seconds: 30));
+          .timeout(const Duration(seconds: 45));
 
       if (!mounted) return;
 
@@ -944,134 +944,147 @@ class _RegisterScreenState extends State<RegisterScreen> {
         } catch (_) {}
       }
 
-      // 3. Upload berkas identitas (KTM / KTP) ke Firebase Storage atau fallback ke Firestore
+      // 3. Upload dokumen identitas & BK motor secara paralel dengan batas waktu singkat
+      // (agar tidak menggantung lama bila Firebase Storage belum aktif/terkena CORS di Web)
+      if (mounted) {
+        setState(() => _status = 'Mengunggah dokumen verifikasi...');
+      }
+      final uploadTasks = <Future<void>>[];
+
       if (_docImage != null && _docBytes != null) {
-        try {
-          final storageRef = FirebaseStorage.instance
-              .ref()
-              .child(folder)
-              .child(user.uid)
-              .child(
-                '${folder}_${DateTime.now().millisecondsSinceEpoch}.$extension',
-              );
-
-          await storageRef
-              .putData(_docBytes!, SettableMetadata(contentType: contentType))
-              .timeout(const Duration(seconds: 15));
-          final downloadUrl = await storageRef.getDownloadURL().timeout(
-            const Duration(seconds: 12),
-          );
-
-          await userRef
-              .update({
-                urlField: downloadUrl,
-                storageField: 'storage',
-                '${folder}UploadedAt': nowIso,
-              })
-              .timeout(const Duration(seconds: 15));
-        } catch (_) {
-          // Fallback: simpan foto langsung di Firestore (subkoleksi users/{uid}/documents)
+        uploadTasks.add(() async {
           try {
-            if (_docBytes!.length <= 750 * 1024) {
-              await userRef
-                  .collection('documents')
-                  .doc(folder)
-                  .set({
-                    'docType': folder,
-                    'nik': _isDriverUmum ? _nikController.text.trim() : null,
-                    'fileName': _docImage!.name,
-                    'contentType': contentType,
-                    'base64': base64Encode(_docBytes!),
-                    'uploadedAt': nowIso,
-                  })
-                  .timeout(const Duration(seconds: 15));
-            }
+            final storageRef = FirebaseStorage.instance
+                .ref()
+                .child(folder)
+                .child(user.uid)
+                .child(
+                  '${folder}_${DateTime.now().millisecondsSinceEpoch}.$extension',
+                );
+
+            await storageRef
+                .putData(_docBytes!, SettableMetadata(contentType: contentType))
+                .timeout(const Duration(seconds: 6));
+            final downloadUrl = await storageRef.getDownloadURL().timeout(
+              const Duration(seconds: 6),
+            );
+
             await userRef
                 .update({
-                  storageField: 'firestore',
+                  urlField: downloadUrl,
+                  storageField: 'storage',
                   '${folder}UploadedAt': nowIso,
                 })
-                .timeout(const Duration(seconds: 15));
-          } catch (_) {}
-        }
+                .timeout(const Duration(seconds: 10));
+          } catch (_) {
+            try {
+              if (_docBytes!.length <= 750 * 1024) {
+                await userRef
+                    .collection('documents')
+                    .doc(folder)
+                    .set({
+                      'docType': folder,
+                      'nik': _isDriverUmum ? _nikController.text.trim() : null,
+                      'fileName': _docImage!.name,
+                      'contentType': contentType,
+                      'base64': base64Encode(_docBytes!),
+                      'uploadedAt': nowIso,
+                    })
+                    .timeout(const Duration(seconds: 10));
+              }
+              await userRef
+                  .update({
+                    storageField: 'firestore',
+                    '${folder}UploadedAt': nowIso,
+                  })
+                  .timeout(const Duration(seconds: 10));
+            } catch (_) {}
+          }
+        }());
       }
 
-      // 3b. Upload foto BK / Plat Motor untuk Driver Mahasiswa & Driver Umum
       if (_isDriverRole && _vehiclePlateImage != null && _vehiclePlateBytes != null) {
-        final plateExt = (_vehiclePlateImage!.name.contains('.'))
-            ? _vehiclePlateImage!.name.split('.').last.toLowerCase()
-            : 'jpg';
-        final plateContentType =
-            plateExt == 'jpg' ? 'image/jpeg' : 'image/$plateExt';
-        final cleanPlate = _vehiclePlateController.text.trim().toUpperCase();
-        final cleanBrand = _vehicleBrandController.text.trim();
-        final parsedYear = int.tryParse(_vehicleYearController.text.trim());
+        uploadTasks.add(() async {
+          final plateExt = (_vehiclePlateImage!.name.contains('.'))
+              ? _vehiclePlateImage!.name.split('.').last.toLowerCase()
+              : 'jpg';
+          final plateContentType =
+              plateExt == 'jpg' ? 'image/jpeg' : 'image/$plateExt';
+          final cleanPlate = _vehiclePlateController.text.trim().toUpperCase();
+          final cleanBrand = _vehicleBrandController.text.trim();
+          final parsedYear = int.tryParse(_vehicleYearController.text.trim());
 
-        try {
-          final plateRef = FirebaseStorage.instance
-              .ref()
-              .child('vehicle_plate')
-              .child(user.uid)
-              .child(
-                'bk_${DateTime.now().millisecondsSinceEpoch}.$plateExt',
-              );
-
-          await plateRef
-              .putData(
-                _vehiclePlateBytes!,
-                SettableMetadata(contentType: plateContentType),
-              )
-              .timeout(const Duration(seconds: 15));
-          final plateUrl = await plateRef.getDownloadURL().timeout(
-            const Duration(seconds: 12),
-          );
-
-          await userRef
-              .update({
-                'vehiclePlatePhotoUrl': plateUrl,
-                'vehiclePlateStorage': 'storage',
-                'vehiclePlateUploadedAt': nowIso,
-              })
-              .timeout(const Duration(seconds: 15));
-        } catch (_) {
-          // Fallback: simpan foto BK motor di Firestore subkoleksi users/{uid}/documents/vehicle_plate
           try {
-            if (_vehiclePlateBytes!.length <= 750 * 1024) {
-              await userRef
-                  .collection('documents')
-                  .doc('vehicle_plate')
-                  .set({
-                    'docType': 'vehicle_plate',
-                    'vehiclePlate': cleanPlate,
-                    'vehicleBrand': cleanBrand,
-                    'vehicleYear': parsedYear,
-                    'fileName': _vehiclePlateImage!.name,
-                    'contentType': plateContentType,
-                    'base64': base64Encode(_vehiclePlateBytes!),
-                    'uploadedAt': nowIso,
-                  })
-                  .timeout(const Duration(seconds: 15));
-            }
+            final plateRef = FirebaseStorage.instance
+                .ref()
+                .child('vehicle_plate')
+                .child(user.uid)
+                .child(
+                  'bk_${DateTime.now().millisecondsSinceEpoch}.$plateExt',
+                );
+
+            await plateRef
+                .putData(
+                  _vehiclePlateBytes!,
+                  SettableMetadata(contentType: plateContentType),
+                )
+                .timeout(const Duration(seconds: 6));
+            final plateUrl = await plateRef.getDownloadURL().timeout(
+              const Duration(seconds: 6),
+            );
+
             await userRef
                 .update({
-                  'vehiclePlateStorage': 'firestore',
+                  'vehiclePlatePhotoUrl': plateUrl,
+                  'vehiclePlateStorage': 'storage',
                   'vehiclePlateUploadedAt': nowIso,
                 })
-                .timeout(const Duration(seconds: 15));
-          } catch (_) {}
-        }
+                .timeout(const Duration(seconds: 10));
+          } catch (_) {
+            try {
+              if (_vehiclePlateBytes!.length <= 750 * 1024) {
+                await userRef
+                    .collection('documents')
+                    .doc('vehicle_plate')
+                    .set({
+                      'docType': 'vehicle_plate',
+                      'vehiclePlate': cleanPlate,
+                      'vehicleBrand': cleanBrand,
+                      'vehicleYear': parsedYear,
+                      'fileName': _vehiclePlateImage!.name,
+                      'contentType': plateContentType,
+                      'base64': base64Encode(_vehiclePlateBytes!),
+                      'uploadedAt': nowIso,
+                    })
+                    .timeout(const Duration(seconds: 10));
+              }
+              await userRef
+                  .update({
+                    'vehiclePlateStorage': 'firestore',
+                    'vehiclePlateUploadedAt': nowIso,
+                  })
+                  .timeout(const Duration(seconds: 10));
+            } catch (_) {}
+          }
+        }());
       }
 
-      await NotificationService.addNotification(
-        uid: user.uid,
-        title: _isDriverRole
-            ? 'Pendaftaran Driver Menunggu Persetujuan'
-            : 'Pendaftaran Akun Berhasil',
-        body: _isDriverRole
-            ? 'Akun driver Anda sudah aktif dan bisa masuk ke dashboard, tetapi masih menunggu persetujuan Admin sebelum bisa narik & mengambil tumpangan. Data motor ${_vehicleBrandController.text.trim()} (${_vehiclePlateController.text.trim().toUpperCase()}) sudah dikirim ke Admin.'
-            : 'Selamat datang di GasKampus! Akun Anda siap digunakan.',
-        type: 'system',
-      );
+      if (uploadTasks.isNotEmpty) {
+        await Future.wait(uploadTasks);
+      }
+
+      try {
+        await NotificationService.addNotification(
+          uid: user.uid,
+          title: _isDriverRole
+              ? 'Pendaftaran Driver Menunggu Persetujuan'
+              : 'Pendaftaran Akun Berhasil',
+          body: _isDriverRole
+              ? 'Akun driver Anda sudah aktif dan bisa masuk ke dashboard, tetapi masih menunggu persetujuan Admin sebelum bisa narik & mengambil tumpangan. Data motor ${_vehicleBrandController.text.trim()} (${_vehiclePlateController.text.trim().toUpperCase()}) sudah dikirim ke Admin.'
+              : 'Selamat datang di GasKampus! Akun Anda siap digunakan.',
+          type: 'system',
+        ).timeout(const Duration(seconds: 8));
+      } catch (_) {}
 
       if (!mounted) return;
       if (_isDriverRole) {

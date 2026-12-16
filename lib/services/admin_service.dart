@@ -3,6 +3,106 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../models/user_model.dart';
 import 'notification_service.dart';
+import 'wallet_service.dart';
+
+/// Satu batang data real-time untuk Grafik Aktivitas & Pendapatan Admin.
+class AdminChartBarBucket {
+  final String label;
+  final String subLabel;
+  final int orderCount;
+  final int grossRevenue;
+  final int adminCommission;
+
+  const AdminChartBarBucket({
+    required this.label,
+    required this.subLabel,
+    required this.orderCount,
+    required this.grossRevenue,
+    required this.adminCommission,
+  });
+}
+
+/// Rincian satu transaksi order beserta potongan komisi yang masuk ke Admin.
+class AdminRecentTransaction {
+  final String id;
+  final String title;
+  final String subtitle;
+  final String serviceType;
+  final String status;
+  final String paymentMethod;
+  final String driverRoleLabel;
+  final int grossAmount;
+  final int adminCommission;
+  final int partnerNet;
+  final int commissionPercent;
+  final String timeAgo;
+  final DateTime timestamp;
+
+  const AdminRecentTransaction({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.serviceType,
+    required this.status,
+    required this.paymentMethod,
+    required this.driverRoleLabel,
+    required this.grossAmount,
+    required this.adminCommission,
+    required this.partnerNet,
+    required this.commissionPercent,
+    required this.timeAgo,
+    required this.timestamp,
+  });
+}
+
+/// Ringkasan keuangan, potongan komisi, & grafik aktivitas real-time Admin.
+class AdminRevenueSummary {
+  final int totalGrossRevenue;
+  final int totalAdminCommission;
+  final int totalPaidToPartners;
+  final int todayGrossRevenue;
+  final int todayAdminCommission;
+  final int todayCompletedTrips;
+  final int driverUmumCommission;
+  final int driverUmumGross;
+  final int driverUmumOrders;
+  final int driverKampusCommission;
+  final int driverKampusGross;
+  final int driverKampusOrders;
+  final int foodTitipCommission;
+  final int foodTitipGross;
+  final int foodTitipOrders;
+  final int completedTrips;
+  final int activeTrips;
+  final int cancelledTrips;
+  final int issueTrips;
+  final List<AdminChartBarBucket> chartBars;
+  final List<AdminRecentTransaction> recentTransactions;
+
+  const AdminRevenueSummary({
+    this.totalGrossRevenue = 0,
+    this.totalAdminCommission = 0,
+    this.totalPaidToPartners = 0,
+    this.todayGrossRevenue = 0,
+    this.todayAdminCommission = 0,
+    this.todayCompletedTrips = 0,
+    this.driverUmumCommission = 0,
+    this.driverUmumGross = 0,
+    this.driverUmumOrders = 0,
+    this.driverKampusCommission = 0,
+    this.driverKampusGross = 0,
+    this.driverKampusOrders = 0,
+    this.foodTitipCommission = 0,
+    this.foodTitipGross = 0,
+    this.foodTitipOrders = 0,
+    this.completedTrips = 0,
+    this.activeTrips = 0,
+    this.cancelledTrips = 0,
+    this.issueTrips = 0,
+    this.chartBars = const [],
+    this.recentTransactions = const [],
+  });
+}
 
 /// Service untuk menangani query Firebase Firestore khusus modul Admin
 class AdminService {
@@ -118,115 +218,371 @@ class AdminService {
     });
   }
 
-  /// Stream realtime data pendapatan & total trip dari Firestore
-  Stream<Map<String, dynamic>> getDashboardRevenueAndTripsStream() {
-    return _ordersCol.snapshots().map((snapshot) {
-      int totalRevenue = 0;
-      int completedTrips = 0;
-      int activeTrips = 0;
-      int issueTrips = 0;
+  /// Format angka ringkas untuk label grafik (mis. `15rb`, `1,2jt`, `0`).
+  static String formatShortRupiah(int amount) {
+    if (amount <= 0) return '0';
+    if (amount >= 1000000) {
+      final val = amount / 1000000.0;
+      return '${val.toStringAsFixed(val >= 10 ? 0 : 1).replaceAll('.', ',')}jt';
+    }
+    if (amount >= 1000) {
+      final val = amount / 1000.0;
+      return '${val.toStringAsFixed(val >= 10 || amount % 1000 == 0 ? 0 : 1).replaceAll('.', ',')}rb';
+    }
+    return '$amount';
+  }
 
-      for (var doc in snapshot.docs) {
-        final data = doc.data();
-        final status = data['status'] ?? '';
-        final fare = (data['fareAmount'] as num?)?.toInt() ?? 0;
-        final isIssue = data['isIssue'] ?? false;
+  static DateTime? _parseOrderTime(dynamic value) {
+    if (value == null) return null;
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String && value.trim().isNotEmpty) {
+      return DateTime.tryParse(value.trim());
+    }
+    return null;
+  }
 
-        if (status == 'completed') {
-          completedTrips++;
-          totalRevenue += fare;
-        } else if (status == 'on_trip' || status == 'onPickup') {
-          activeTrips++;
+  static String _formatRelativeTime(DateTime time, DateTime now) {
+    final diff = now.difference(time);
+    if (diff.isNegative || diff.inSeconds < 60) return 'Baru saja';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} mnt lalu';
+    if (diff.inHours < 24) return '${diff.inHours} jam lalu';
+    if (diff.inDays < 7) return '${diff.inDays} hari lalu';
+    return '${time.day}/${time.month}/${time.year}';
+  }
+
+  /// Menghitung ringkasan keuangan real-time Admin (gross, potongan komisi per kategori,
+  /// hak mitra, grafik 7 bucket, dan feed transaksi) murni dari daftar dokumen order.
+  static AdminRevenueSummary computeRevenueSummary(
+    List<Map<String, dynamic>> orders, {
+    String chartRange = '7 Hari Terakhir',
+    DateTime? now,
+  }) {
+    final refNow = now ?? DateTime.now();
+    final todayStart = DateTime(refNow.year, refNow.month, refNow.day);
+
+    int totalGross = 0;
+    int totalAdminComm = 0;
+    int todayGross = 0;
+    int todayAdminComm = 0;
+    int todayCompleted = 0;
+
+    int umumComm = 0;
+    int umumGross = 0;
+    int umumOrders = 0;
+
+    int kampusComm = 0;
+    int kampusGross = 0;
+    int kampusOrders = 0;
+
+    int foodTitipComm = 0;
+    int foodTitipGross = 0;
+    int foodTitipOrders = 0;
+
+    int completedTrips = 0;
+    int activeTrips = 0;
+    int cancelledTrips = 0;
+    int issueTrips = 0;
+
+    // Siapkan 7 bucket grafik sesuai rentang waktu
+    const dayNames = ['SEN', 'SEL', 'RAB', 'KAM', 'JUM', 'SAB', 'MIN'];
+    final bucketStarts = <DateTime>[];
+    final bucketEnds = <DateTime>[];
+    final bucketLabels = <String>[];
+    final bucketSubLabels = <String>[];
+
+    if (chartRange == '30 Hari Terakhir') {
+      final rangeStart = todayStart.subtract(const Duration(days: 27));
+      for (int i = 0; i < 7; i++) {
+        final s = rangeStart.add(Duration(days: i * 4));
+        final e = s.add(const Duration(days: 4));
+        bucketStarts.add(s);
+        bucketEnds.add(e);
+        bucketLabels.add('${s.day}/${s.month}');
+        bucketSubLabels.add('4hr');
+      }
+    } else if (chartRange == 'Bulan Ini') {
+      final monthStart = DateTime(refNow.year, refNow.month, 1);
+      final nextMonth = DateTime(refNow.year, refNow.month + 1, 1);
+      final daysInMonth = nextMonth.difference(monthStart).inDays;
+      final step = (daysInMonth / 7).ceil();
+      for (int i = 0; i < 7; i++) {
+        final s = monthStart.add(Duration(days: i * step));
+        final e = i == 6 ? nextMonth : monthStart.add(Duration(days: (i + 1) * step));
+        bucketStarts.add(s);
+        bucketEnds.add(e);
+        bucketLabels.add('${s.day}');
+        bucketSubLabels.add('${s.day}/${s.month}');
+      }
+    } else {
+      // Default: 7 Hari Terakhir (berakhir di hari ini)
+      for (int i = 6; i >= 0; i--) {
+        final day = todayStart.subtract(Duration(days: i));
+        bucketStarts.add(day);
+        bucketEnds.add(day.add(const Duration(days: 1)));
+        bucketLabels.add(dayNames[day.weekday - 1]);
+        bucketSubLabels.add('${day.day}/${day.month}');
+      }
+    }
+
+    final bucketOrderCounts = List<int>.filled(7, 0);
+    final bucketGross = List<int>.filled(7, 0);
+    final bucketComm = List<int>.filled(7, 0);
+
+    final recentList = <AdminRecentTransaction>[];
+
+    for (final data in orders) {
+      final id = (data['id'] ?? '').toString();
+      final status = (data['status'] ?? '').toString().toLowerCase().trim();
+      final serviceType = (data['serviceType'] ?? 'antar').toString().toLowerCase().trim();
+      final driverRole = (data['driverRole'] ?? '').toString().toLowerCase().trim();
+      final paymentMethod = (data['paymentMethod'] ?? 'GasPay').toString();
+      final isIssue = data['isIssue'] == true || status == 'issue';
+
+      final int gross = (data['fareAmount'] as num?)?.toInt() ?? 0;
+      final int deliveryFare = (data['deliveryFare'] as num?)?.toInt() ?? 0;
+      final int storedComm = (data['commissionAmount'] as num?)?.toInt() ?? 0;
+
+      final bool isCompleted =
+          status == 'completed' || status == 'done' || status == 'finished';
+      final bool isCancelled = status == 'cancelled' || status == 'canceled';
+      final bool isActive = !isCompleted && !isCancelled && status.isNotEmpty;
+
+      final bool isFoodOrTitip =
+          serviceType == 'makan' ||
+          serviceType == 'food' ||
+          serviceType == 'titip' ||
+          serviceType == 'jastip';
+
+      int commPct;
+      int commission;
+      String roleLabel;
+
+      if (isFoodOrTitip) {
+        commPct = 10;
+        final baseForFee = deliveryFare > 0 ? deliveryFare : gross;
+        commission = storedComm > 0 ? storedComm : (baseForFee * 0.10).round();
+        roleLabel = serviceType == 'titip' || serviceType == 'jastip'
+            ? 'GasTitip'
+            : 'GasMakan';
+      } else if (driverRole == 'driver_kampus') {
+        commPct = 10;
+        commission = storedComm > 0 ? storedComm : (gross * 0.10).round();
+        roleLabel = 'Driver Mahasiswa';
+      } else {
+        commPct = 15;
+        commission = storedComm > 0 ? storedComm : (gross * 0.15).round();
+        roleLabel = 'Driver Umum';
+      }
+
+      if (gross > 0) {
+        commission = commission.clamp(0, gross);
+      } else {
+        commission = 0;
+      }
+      final int partnerNet = (gross - commission).clamp(0, gross);
+
+      final DateTime orderTime =
+          _parseOrderTime(data['completedAt']) ??
+          _parseOrderTime(data['updatedAt']) ??
+          _parseOrderTime(data['createdAt']) ??
+          refNow;
+
+      if (isCompleted) {
+        completedTrips++;
+        totalGross += gross;
+        totalAdminComm += commission;
+
+        if (!orderTime.isBefore(todayStart)) {
+          todayCompleted++;
+          todayGross += gross;
+          todayAdminComm += commission;
         }
 
-        if (isIssue == true || status == 'issue') {
-          issueTrips++;
+        if (isFoodOrTitip) {
+          foodTitipOrders++;
+          foodTitipGross += gross;
+          foodTitipComm += commission;
+        } else if (driverRole == 'driver_kampus') {
+          kampusOrders++;
+          kampusGross += gross;
+          kampusComm += commission;
+        } else {
+          umumOrders++;
+          umumGross += gross;
+          umumComm += commission;
+        }
+      } else if (isCancelled) {
+        cancelledTrips++;
+      } else if (isActive) {
+        activeTrips++;
+      }
+
+      if (isIssue) {
+        issueTrips++;
+      }
+
+      // Masukkan ke bucket grafik real-time (abaikan yang cancelled)
+      if (!isCancelled) {
+        for (int i = 0; i < 7; i++) {
+          if (!orderTime.isBefore(bucketStarts[i]) &&
+              orderTime.isBefore(bucketEnds[i])) {
+            bucketOrderCounts[i]++;
+            if (isCompleted) {
+              bucketGross[i] += gross;
+              bucketComm[i] += commission;
+            }
+            break;
+          }
         }
       }
 
-      // Format fallback jika Firestore masih awal
+      final passengerName = (data['passengerName'] ?? 'Mahasiswa').toString();
+      final pickup = (data['originName'] ??
+              data['originAddress'] ??
+              data['pickupAddress'] ??
+              'Kampus USU')
+          .toString();
+      final dest = (data['destinationAddress'] ??
+              data['dropoffAddress'] ??
+              'Tujuan')
+          .toString();
+      final svcDisplay = switch (serviceType) {
+        'makan' || 'food' => 'GasMakan',
+        'titip' || 'jastip' => 'GasTitip',
+        _ => (data['serviceLabel'] ?? 'GasRide').toString(),
+      };
+
+      recentList.add(
+        AdminRecentTransaction(
+          id: id,
+          title: '$passengerName • $svcDisplay',
+          subtitle: '$pickup → $dest',
+          serviceType: serviceType,
+          status: status.isEmpty ? 'pending' : status,
+          paymentMethod: paymentMethod,
+          driverRoleLabel: roleLabel,
+          grossAmount: gross,
+          adminCommission: isCompleted ? commission : 0,
+          partnerNet: isCompleted ? partnerNet : 0,
+          commissionPercent: commPct,
+          timeAgo: _formatRelativeTime(orderTime, refNow),
+          timestamp: orderTime,
+        ),
+      );
+    }
+
+    recentList.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+
+    final chartBars = List<AdminChartBarBucket>.generate(
+      7,
+      (i) => AdminChartBarBucket(
+        label: bucketLabels[i],
+        subLabel: bucketSubLabels[i],
+        orderCount: bucketOrderCounts[i],
+        grossRevenue: bucketGross[i],
+        adminCommission: bucketComm[i],
+      ),
+    );
+
+    return AdminRevenueSummary(
+      totalGrossRevenue: totalGross,
+      totalAdminCommission: totalAdminComm,
+      totalPaidToPartners: (totalGross - totalAdminComm).clamp(0, totalGross),
+      todayGrossRevenue: todayGross,
+      todayAdminCommission: todayAdminComm,
+      todayCompletedTrips: todayCompleted,
+      driverUmumCommission: umumComm,
+      driverUmumGross: umumGross,
+      driverUmumOrders: umumOrders,
+      driverKampusCommission: kampusComm,
+      driverKampusGross: kampusGross,
+      driverKampusOrders: kampusOrders,
+      foodTitipCommission: foodTitipComm,
+      foodTitipGross: foodTitipGross,
+      foodTitipOrders: foodTitipOrders,
+      completedTrips: completedTrips,
+      activeTrips: activeTrips,
+      cancelledTrips: cancelledTrips,
+      issueTrips: issueTrips,
+      chartBars: chartBars,
+      recentTransactions: recentList.take(8).toList(),
+    );
+  }
+
+  /// Stream mentah dokumen `orders` terbaru (dibatasi [limit] agar hemat kuota baca Firestore).
+  Stream<List<Map<String, dynamic>>> getOrdersRawStream({int limit = 250}) {
+    return _ordersCol.limit(limit).snapshots().map((snapshot) {
+      return snapshot.docs.map((doc) {
+        final d = Map<String, dynamic>.from(doc.data());
+        d['id'] = doc.id;
+        return d;
+      }).toList();
+    });
+  }
+
+  /// Stream real-time ringkasan keuangan, komisi masuk Admin, dan grafik aktivitas.
+  Stream<AdminRevenueSummary> getRevenueSummaryStream({
+    String chartRange = '7 Hari Terakhir',
+  }) {
+    return getOrdersRawStream().map(
+      (list) => computeRevenueSummary(list, chartRange: chartRange),
+    );
+  }
+
+  /// Stream jumlah laporan/komplain pengguna yang belum terselesaikan secara real-time.
+  Stream<int> getOpenReportsCountStream() {
+    return _firestore.collection('reports').snapshots().map((snapshot) {
+      int open = 0;
+      for (final doc in snapshot.docs) {
+        final st = (doc.data()['status'] ?? 'open').toString().toLowerCase();
+        if (st != 'resolved' && st != 'selesai' && st != 'closed') {
+          open++;
+        }
+      }
+      return open;
+    });
+  }
+
+  /// Stream realtime data pendapatan & total trip dari Firestore (tanpa angka dummy).
+  Stream<Map<String, dynamic>> getDashboardRevenueAndTripsStream() {
+    return getRevenueSummaryStream().map((s) {
       return {
-        'revenueText': totalRevenue > 0 ? 'Rp ${(totalRevenue / 1000).toStringAsFixed(0)}rb' : 'Rp 2.450.000',
-        'rawRevenue': totalRevenue,
-        'weeklyTripText': completedTrips > 0 ? '$completedTrips' : '8.900',
-        'completedTrips': completedTrips,
-        'activeTrips': activeTrips,
-        'issueTrips': issueTrips > 0 ? issueTrips : 2,
+        'revenueText': 'Rp ${WalletService.formatRupiah(s.totalAdminCommission)}',
+        'grossRevenueText': 'Rp ${WalletService.formatRupiah(s.totalGrossRevenue)}',
+        'rawRevenue': s.totalAdminCommission,
+        'rawGrossRevenue': s.totalGrossRevenue,
+        'weeklyTripText': '${s.completedTrips}',
+        'completedTrips': s.completedTrips,
+        'activeTrips': s.activeTrips,
+        'issueTrips': s.issueTrips,
       };
     });
   }
 
-  /// Stream aktivitas terkini (Live Activity Feed) di kampus
+  /// Stream aktivitas terkini (Live Activity Feed) murni dari Firestore tanpa data dummy.
   Stream<List<Map<String, dynamic>>> getLiveActivitiesStream() {
-    return _ordersCol
-        .orderBy('createdAt', descending: true)
-        .limit(5)
-        .snapshots()
-        .map((snapshot) {
-          if (snapshot.docs.isNotEmpty) {
-            return snapshot.docs.map((doc) {
-              final data = doc.data();
-              return {
-                'id': doc.id,
-                'title': '${data['passengerName'] ?? 'Mahasiswa'} • ${data['serviceType'] ?? 'GasRide'}',
-                'desc': 'Rute: ${data['pickupAddress'] ?? 'Kampus'} ➔ ${data['dropoffAddress'] ?? 'Tujuan'}',
-                'time': 'Baru saja',
-                'icon': 'ride',
-                'amount': 'Rp ${data['fareAmount'] ?? 8000}',
-                'status': data['status'] ?? 'on_trip',
-              };
-            }).toList();
-          }
-
-          // Fallback data interaktif realistis
-          return [
-            {
-              'id': 'ACT-01',
-              'title': 'Nadia Savira • GasRide',
-              'desc': 'Asrama USU ➔ Auditorium USU Medan',
-              'time': '2 menit lalu',
-              'icon': 'ride',
-              'amount': 'Rp 8.000',
-              'status': 'on_trip',
-            },
-            {
-              'id': 'ACT-02',
-              'title': 'Dimas Anggara (Driver)',
-              'desc': 'Selesai trip di Fakultas Teknik USU',
-              'time': '5 menit lalu',
-              'icon': 'check',
-              'amount': 'Rp 12.000',
-              'status': 'completed',
-            },
-            {
-              'id': 'ACT-03',
-              'title': 'Budi Santoso • GasFood',
-              'desc': 'Pesanan Kantin FIB USU sedang diantar',
-              'time': '11 menit lalu',
-              'icon': 'food',
-              'amount': 'Rp 22.000',
-              'status': 'on_trip',
-            },
-            {
-              'id': 'ACT-04',
-              'title': 'Farhan • GasJastip',
-              'desc': 'Fotokopi Sumber ➔ Lab Fasilkom-TI USU',
-              'time': '18 menit lalu',
-              'icon': 'jastip',
-              'amount': 'Rp 15.000',
-              'status': 'completed',
-            },
-            {
-              'id': 'ACT-05',
-              'title': 'Top-Up Saldo GasPay',
-              'desc': 'Top-Up Rp 50.000 via QRIS berhasil',
-              'time': '25 menit lalu',
-              'icon': 'wallet',
-              'amount': '+Rp 50.000',
-              'status': 'wallet',
-            },
-          ];
-        });
+    return getRevenueSummaryStream().map((summary) {
+      return summary.recentTransactions.map((tx) {
+        final iconKey = switch (tx.serviceType) {
+          'makan' || 'food' => 'food',
+          'titip' || 'jastip' => 'jastip',
+          _ => tx.status == 'completed' ? 'check' : 'ride',
+        };
+        return {
+          'id': tx.id,
+          'title': tx.title,
+          'desc': tx.subtitle,
+          'time': tx.timeAgo,
+          'icon': iconKey,
+          'amount': 'Rp ${WalletService.formatRupiah(tx.grossAmount)}',
+          'commission': tx.adminCommission > 0
+              ? '+Rp ${WalletService.formatRupiah(tx.adminCommission)}'
+              : '-',
+          'status': tx.status,
+        };
+      }).toList();
+    });
   }
 
   /// Kirim pengumuman kampus ke Firestore (Broadcast Alert)

@@ -352,7 +352,7 @@ class _WalletScreenState extends State<WalletScreen> {
                     onPressed: () => setState(() {
                       _isTopUpExpanded = true;
                       _isWithdrawExpanded = false;
-                      _selectedMethod = null;
+                      _selectedMethod = _topUpMethods.first;
                       _amountError = null;
                     }),
                     style: ElevatedButton.styleFrom(

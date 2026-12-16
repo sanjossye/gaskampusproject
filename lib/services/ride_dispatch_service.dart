@@ -41,7 +41,7 @@ class _DriverCandidate {
 ///    otomatis ke semua driver aktif online (Mahasiswa maupun Umum).
 class RideDispatchService {
   static const double _nearbyRadiusMeters = 3000.0;
-  static const int presenceFreshSeconds = 90;
+  static const int presenceFreshSeconds = 180;
   static const int offerTimeoutSeconds = 15;
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -90,31 +90,33 @@ class RideDispatchService {
 
   /// Sinkronisasi status online + heartbeat `lastSeenAt` + lokasi GPS driver
   /// ke Firestore `users/{uid}` agar sistem dispatch mendeteksi driver aktif real-time.
+  ///
+  /// PENTING: Hanya memperbarui status kehadiran & koordinat GPS, TIDAK PERNAH
+  /// menimpa `role`, `name`, atau data kendaraan milik user — serta memvalidasi
+  /// [driverUid] agar pergantian akun/tab tidak pernah menimpa profil akun lain.
   Future<void> syncDriverPresence({
     required bool isOnline,
     bool canTakeOrders = true,
     LatLng? position,
-    required String role,
+    String? driverUid,
+    String? role,
     String? name,
     String? vehicleBrand,
     String? vehiclePlate,
   }) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
+    if (driverUid != null && driverUid.isNotEmpty && user.uid != driverUid) {
+      return;
+    }
     final effectiveOnline = isOnline && canTakeOrders;
     final now = DateTime.now().toIso8601String();
     final payload = <String, dynamic>{
       'isOnline': effectiveOnline,
-      'role': role,
       'lastSeenAt': now,
       'updatedAt': now,
       if (position != null) 'lastLat': position.latitude,
       if (position != null) 'lastLng': position.longitude,
-      if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
-      if (vehicleBrand != null && vehicleBrand.trim().isNotEmpty)
-        'vehicleBrand': vehicleBrand.trim(),
-      if (vehiclePlate != null && vehiclePlate.trim().isNotEmpty)
-        'vehiclePlate': vehiclePlate.trim(),
     };
     try {
       await _db
@@ -652,14 +654,22 @@ class RideDispatchService {
     return settlement;
   }
 
-  /// Penumpang membatalkan pesanan antar saat masih mencari driver.
-  /// Jika saldo GasPay sudah terpotong saat memesan, dana otomatis dikembalikan (refund).
-  Future<bool> cancelRideOrderByPassenger(String orderId) async {
+  /// Penumpang membatalkan pesanan antar (saat mencari driver atau sebelum berangkat).
+  /// Menyimpan `cancelReason` ke Firestore, melepas `activeOrderId` driver jika sudah
+  /// terhubung, dan otomatis mengembalikan (refund) saldo GasPay bila sudah terpotong.
+  Future<bool> cancelRideOrderByPassenger(
+    String orderId, {
+    String? reason,
+  }) async {
     final now = DateTime.now().toIso8601String();
     final orderRef = _db.collection('orders').doc(orderId);
+    final cleanReason = (reason != null && reason.trim().isNotEmpty)
+        ? reason.trim()
+        : 'Dibatalkan oleh penumpang';
 
     String refundUid = '';
     int refundAmount = 0;
+    String assignedDriverId = '';
     String destLabel = 'tujuan';
 
     await _db.runTransaction<void>((tx) async {
@@ -673,8 +683,10 @@ class RideDispatchService {
       final bool refunded = data['walletRefunded'] == true;
       final int fare = (data['fareAmount'] as num?)?.toInt() ?? 0;
       final String pUid = (data['passengerId'] ?? '').toString().trim();
+      final String dUid = (data['driverId'] ?? '').toString().trim();
       final String payMethod = (data['paymentMethod'] ?? '').toString().toLowerCase();
       destLabel = (data['destinationAddress'] ?? 'tujuan').toString();
+      assignedDriverId = dUid;
 
       final bool shouldRefund =
           charged &&
@@ -695,6 +707,9 @@ class RideDispatchService {
         orderRef,
         {
           'status': 'cancelled',
+          'cancelReason': cleanReason,
+          'cancelledBy': 'passenger',
+          'cancelledAt': now,
           'offeredDriverId': null,
           if (shouldRefund) 'walletRefunded': true,
           if (shouldRefund) 'paymentStatus': 'refunded',
@@ -702,6 +717,17 @@ class RideDispatchService {
         },
         SetOptions(merge: true),
       );
+
+      if (dUid.isNotEmpty) {
+        tx.set(
+          _db.collection('users').doc(dUid),
+          {
+            'activeOrderId': null,
+            'updatedAt': now,
+          },
+          SetOptions(merge: true),
+        );
+      }
 
       if (shouldRefund && walletRef != null) {
         tx.set(
@@ -719,7 +745,8 @@ class RideDispatchService {
           'walletId': pUid,
           'type': 'refund',
           'amount': fare,
-          'description': 'Pengembalian dana pembatalan antar ke $destLabel',
+          'description':
+              'Pengembalian dana pembatalan antar ke $destLabel ($cleanReason)',
           'relatedOrderId': orderId,
           'createdAt': now,
         });
@@ -728,16 +755,30 @@ class RideDispatchService {
       }
     });
 
+    if (assignedDriverId.isNotEmpty) {
+      try {
+        await NotificationService.addNotification(
+          uid: assignedDriverId,
+          title: 'Pesanan Dibatalkan Penumpang',
+          body: 'Pesanan antar ke $destLabel dibatalkan. Alasan: $cleanReason.',
+          type: 'order',
+          relatedId: orderId,
+        );
+      } catch (_) {}
+    }
+
     if (refundUid.isNotEmpty && refundAmount > 0) {
-      await NotificationService.addNotification(
-        uid: refundUid,
-        title: 'Dana GasPay Dikembalikan',
-        body:
-            'Pesanan antar ke $destLabel dibatalkan. Saldo Rp ${WalletService.formatRupiah(refundAmount)} telah dikembalikan ke dompet GasPay Anda.',
-        type: 'topup',
-        amount: refundAmount,
-        relatedId: orderId,
-      );
+      try {
+        await NotificationService.addNotification(
+          uid: refundUid,
+          title: 'Dana GasPay Dikembalikan',
+          body:
+              'Pesanan antar ke $destLabel dibatalkan ($cleanReason). Saldo Rp ${WalletService.formatRupiah(refundAmount)} telah dikembalikan ke dompet GasPay Anda.',
+          type: 'topup',
+          amount: refundAmount,
+          relatedId: orderId,
+        );
+      } catch (_) {}
       return true;
     }
     return false;

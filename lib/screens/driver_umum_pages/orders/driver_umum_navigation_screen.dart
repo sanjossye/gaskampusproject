@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../../../services/map_route_service.dart';
+import '../../../services/rating_service.dart';
 import '../../../services/ride_dispatch_service.dart';
 import '../../../services/wallet_service.dart';
 
@@ -351,7 +352,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
 
   void _syncDriverLocationThrottled({bool force = false}) {
     final now = DateTime.now();
-    if (!force && now.difference(_lastFirestoreSync).inSeconds < 3) return;
+    if (!force && now.difference(_lastFirestoreSync).inSeconds < 10) return;
     _lastFirestoreSync = now;
 
     final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -614,111 +615,159 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     final bg = isDark ? const Color(0xFF1A2210) : Colors.white;
     final tp = isDark ? Colors.white : const Color(0xFF0F172A);
     final ts = isDark ? Colors.white70 : const Color(0xFF64748B);
+    int selectedPassengerStars = 0;
 
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => Dialog(
-        backgroundColor: bg,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF16A34A).withValues(alpha: 0.14),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.check_circle_rounded,
-                  color: Color(0xFF16A34A),
-                  size: 44,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'Perjalanan Selesai!',
-                style: TextStyle(
-                  color: tp,
-                  fontSize: 19,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '${widget.passengerName} telah diantar ke ${widget.dropoffAddress}',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: ts, fontSize: 12.5, height: 1.4),
-              ),
-              const SizedBox(height: 16),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF232C16)
-                      : const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
-                  children: [
-                    Text(
-                      settlement.isCash
-                          ? 'TERIMA TUNAI DARI PENUMPANG'
-                          : 'PENDAPATAN BERSIH MASUK GASPAY',
-                      style: TextStyle(
-                        color: ts,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      settlement.isCash
-                          ? 'Rp ${WalletService.formatRupiah(settlement.fareAmount)}'
-                          : '+Rp ${WalletService.formatRupiah(settlement.netEarnings)}',
-                      style: const TextStyle(
-                        color: Color(0xFF16A34A),
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      settlement.isCash
-                          ? 'Komisi platform Rp ${WalletService.formatRupiah(settlement.commission)} dipotong dari saldo GasPay'
-                          : 'Metode ${widget.paymentMethod} · Komisi Rp ${WalletService.formatRupiah(settlement.commission)}',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: ts, fontSize: 11.5),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: ElevatedButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: kPrimary,
-                    foregroundColor: const Color(0xFF0A0F02),
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(99),
-                    ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (dlgCtx, setDlg) => Dialog(
+          backgroundColor: bg,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF16A34A).withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
                   ),
-                  child: const Text(
-                    'Selesai & Kembali ke Beranda',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                  child: const Icon(
+                    Icons.check_circle_rounded,
+                    color: Color(0xFF16A34A),
+                    size: 44,
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 14),
+                Text(
+                  'Perjalanan Selesai!',
+                  style: TextStyle(
+                    color: tp,
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${widget.passengerName} telah diantar ke ${widget.dropoffAddress}',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: ts, fontSize: 12.5, height: 1.4),
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF232C16)
+                        : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    children: [
+                      Text(
+                        settlement.isCash
+                            ? 'TERIMA TUNAI DARI PENUMPANG'
+                            : 'PENDAPATAN BERSIH MASUK GASPAY',
+                        style: TextStyle(
+                          color: ts,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        settlement.isCash
+                            ? 'Rp ${WalletService.formatRupiah(settlement.fareAmount)}'
+                            : '+Rp ${WalletService.formatRupiah(settlement.netEarnings)}',
+                        style: const TextStyle(
+                          color: Color(0xFF16A34A),
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        settlement.isCash
+                            ? 'Komisi platform Rp ${WalletService.formatRupiah(settlement.commission)} dipotong dari saldo GasPay'
+                            : 'Metode ${widget.paymentMethod} · Komisi Rp ${WalletService.formatRupiah(settlement.commission)}',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: ts, fontSize: 11.5),
+                      ),
+                    ],
+                  ),
+                ),
+                if ((widget.passengerId ?? '').trim().isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    'Beri Rating Penumpang (Opsional)',
+                    style: TextStyle(
+                      color: ts,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: List.generate(5, (i) {
+                      final star = i + 1;
+                      final active = star <= selectedPassengerStars;
+                      return IconButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        constraints: const BoxConstraints(),
+                        icon: Icon(
+                          active
+                              ? Icons.star_rounded
+                              : Icons.star_outline_rounded,
+                          color: active ? Colors.amber : ts,
+                          size: 30,
+                        ),
+                        onPressed: () =>
+                            setDlg(() => selectedPassengerStars = star),
+                      );
+                    }),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      final pId = (widget.passengerId ?? '').trim();
+                      if (selectedPassengerStars > 0 && pId.isNotEmpty) {
+                        try {
+                          await RatingService().rateUser(
+                            targetUid: pId,
+                            score: selectedPassengerStars.toDouble(),
+                            orderId: widget.orderId,
+                            raterRole: 'driver',
+                          );
+                        } catch (_) {}
+                      }
+                      if (ctx.mounted) Navigator.of(ctx).pop();
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kPrimary,
+                      foregroundColor: const Color(0xFF0A0F02),
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                    child: const Text(
+                      'Selesai & Kembali ke Beranda',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

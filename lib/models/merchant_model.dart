@@ -79,6 +79,7 @@ class MerchantModel {
   final String bannerTheme; // 'lime' | 'orange' | 'emerald' | 'berry' | 'dark'
   final bool isOpen;
   final double rating;
+  final int ratingCount;
   final int totalOrders;
   final List<MerchantMenuItem> menus;
   final DateTime createdAt;
@@ -98,7 +99,8 @@ class MerchantModel {
     this.bannerHeadline = '',
     this.bannerTheme = 'lime',
     this.isOpen = true,
-    this.rating = 4.9,
+    this.rating = 0.0,
+    this.ratingCount = 0,
     this.totalOrders = 0,
     this.menus = const [],
     required this.createdAt,
@@ -136,7 +138,8 @@ class MerchantModel {
       bannerHeadline: (data['bannerHeadline'] ?? '').toString(),
       bannerTheme: (data['bannerTheme'] ?? 'lime').toString(),
       isOpen: data['isOpen'] ?? true,
-      rating: (data['rating'] as num?)?.toDouble() ?? 4.9,
+      rating: (data['rating'] as num?)?.toDouble() ?? 0.0,
+      ratingCount: (data['ratingCount'] as num?)?.toInt() ?? 0,
       totalOrders: (data['totalOrders'] as num?)?.toInt() ?? 0,
       menus: parsedMenus,
       createdAt:
@@ -163,6 +166,7 @@ class MerchantModel {
       'bannerTheme': bannerTheme,
       'isOpen': isOpen,
       'rating': rating,
+      'ratingCount': ratingCount,
       'totalOrders': totalOrders,
       'menus': menus.map((m) => m.toMap()).toList(),
       'createdAt': createdAt.toIso8601String(),
@@ -185,6 +189,7 @@ class MerchantModel {
     String? bannerTheme,
     bool? isOpen,
     double? rating,
+    int? ratingCount,
     int? totalOrders,
     List<MerchantMenuItem>? menus,
     DateTime? createdAt,
@@ -205,6 +210,7 @@ class MerchantModel {
       bannerTheme: bannerTheme ?? this.bannerTheme,
       isOpen: isOpen ?? this.isOpen,
       rating: rating ?? this.rating,
+      ratingCount: ratingCount ?? this.ratingCount,
       totalOrders: totalOrders ?? this.totalOrders,
       menus: menus ?? this.menus,
       createdAt: createdAt ?? this.createdAt,

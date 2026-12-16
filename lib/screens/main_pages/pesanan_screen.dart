@@ -7,10 +7,13 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../../services/map_route_service.dart';
 import '../../services/fare_pricing_service.dart';
+import '../../services/rating_service.dart';
 import '../../services/ride_dispatch_service.dart';
 import '../../services/wallet_service.dart';
+import '../../widgets/cancel_reason_sheet.dart';
 import '../../widgets/gas_faces.dart';
 import '../../widgets/insufficient_gaspay_sheet.dart';
+import '../../widgets/location_map_picker_screen.dart';
 import '../payment_success_screen.dart';
 import 'service_order_screen.dart';
 import 'food_order_tracking_screen.dart';
@@ -383,11 +386,15 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
               : _pickupController.text.trim())
         : _destinationController.text.trim();
 
-    final result = await Navigator.push<_PickedLocationResult>(
+    final result = await Navigator.push<PickedLocationResult>(
       context,
       MaterialPageRoute(
-        builder: (_) => _LocationMapPickerScreen(
-          isPickup: isPickup,
+        builder: (_) => LocationMapPickerScreen(
+          title: isPickup ? 'Lokasi Jemput' : 'Titik Pengantaran',
+          searchHint: isPickup
+              ? 'Cari lokasi jemput (mis. Kopken, Fasilkom)...'
+              : 'Cari tujuan (mis. Kopken, Sun Plaza, USU)...',
+          confirmLabel: isPickup ? 'Pilih Lokasi Jemput' : 'Pilih Tujuan',
           initialPosition: initialLatLng,
           initialAddress: initialAddr,
           deviceGpsPosition: _devicePos,
@@ -2298,700 +2305,6 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
   }
 }
 
-class _PickedLocationResult {
-  final LatLng position;
-  final String address;
-  const _PickedLocationResult({
-    required this.position,
-    required this.address,
-  });
-}
-
-/// Layar Full-Screen Map Picker (sesuai gambar referensi user)
-/// Muncul saat "Lokasi Jemput" atau "Titik Pengantaran" dipencet.
-class _LocationMapPickerScreen extends StatefulWidget {
-  final bool isPickup;
-  final LatLng initialPosition;
-  final String initialAddress;
-  final LatLng deviceGpsPosition;
-
-  const _LocationMapPickerScreen({
-    required this.isPickup,
-    required this.initialPosition,
-    required this.initialAddress,
-    required this.deviceGpsPosition,
-  });
-
-  @override
-  State<_LocationMapPickerScreen> createState() =>
-      _LocationMapPickerScreenState();
-}
-
-class _LocationMapPickerScreenState extends State<_LocationMapPickerScreen> {
-  final MapController _mapController = MapController();
-  late final TextEditingController _searchController;
-
-  late LatLng _selectedPos;
-  String _placeTitle = 'Memuat lokasi...';
-  String _streetSubtitle = 'Kawasan Kampus USU, Padang Bulan, Medan';
-  bool _isGeocoding = false;
-  bool _showSuggestions = false;
-  Timer? _geocodeDebounce;
-
-  static const List<Map<String, dynamic>> _presetPlaces = [
-    {
-      'title': 'Fasilkom-TI & Fak. Kedokteran USU',
-      'sub': 'Jl. Universitas No. 9, Kampus USU Medan',
-      'pos': LatLng(3.5620, 98.6592),
-    },
-    {
-      'title': 'Perpustakaan Pusat & Fak. Teknik USU',
-      'sub': 'Jl. Perpustakaan No. 1, Kampus USU',
-      'pos': LatLng(3.5635, 98.6580),
-    },
-    {
-      'title': 'Politeknik Negeri Medan (Polmed)',
-      'sub': 'Jl. Almamater No. 1, Kampus USU Medan',
-      'pos': LatLng(3.5650, 98.6545),
-    },
-    {
-      'title': 'FMIPA & Teknik Elektro/Mesin USU',
-      'sub': 'Jl. Bioteknologi No. 1, Kampus USU',
-      'pos': LatLng(3.5610, 98.6545),
-    },
-    {
-      'title': 'Fakultas Vokasi & Pertanian USU',
-      'sub': 'Jl. Prof. A. Sofian No. 3, Kampus USU',
-      'pos': LatLng(3.5575, 98.6545),
-    },
-    {
-      'title': 'FISIP & Fak. Ekonomi dan Bisnis USU',
-      'sub': 'Jl. Dr. T. Mansur, Kampus USU Padang Bulan',
-      'pos': LatLng(3.5575, 98.6580),
-    },
-    {
-      'title': 'Biro Rektor & Gerbang Pintu 1 USU',
-      'sub': 'Jl. Dr. T. Mansur No. 9, Padang Bulan, Medan',
-      'pos': LatLng(3.5655, 98.6565),
-    },
-    {
-      'title': 'Kosan Sumber & Jl. Berdikari',
-      'sub': 'Jalan Berdikari, Padang Bulan, Medan',
-      'pos': LatLng(3.5502, 98.6488),
-    },
-    {
-      'title': 'Stasiun Medan',
-      'sub': 'Jl. Stasiun Kereta Api, Kesawan, Medan Barat',
-      'pos': LatLng(3.5912, 98.6775),
-    },
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    _selectedPos = widget.initialPosition;
-    _searchController = TextEditingController(text: widget.initialAddress);
-    if (widget.initialAddress.trim().isNotEmpty) {
-      _parseTitleAndSub(widget.initialAddress.trim());
-    } else {
-      _reverseGeocode(_selectedPos);
-    }
-  }
-
-  void _parseTitleAndSub(String fullAddress) {
-    final parts = fullAddress.split(',');
-    if (parts.length >= 2) {
-      _placeTitle = parts.first.trim();
-      _streetSubtitle = parts.sublist(1).join(',').trim();
-    } else {
-      _placeTitle = fullAddress;
-      _streetSubtitle =
-          '${_selectedPos.latitude.toStringAsFixed(4)}, ${_selectedPos.longitude.toStringAsFixed(4)} · Padang Bulan, Medan';
-    }
-  }
-
-  Future<void> _reverseGeocode(LatLng pos) async {
-    setState(() => _isGeocoding = true);
-    final addr = await MapRouteService.reverseGeocodePosition(pos);
-    if (!mounted) return;
-    setState(() {
-      _isGeocoding = false;
-      _parseTitleAndSub(addr);
-      _searchController.text = addr;
-    });
-  }
-
-  void _moveSelectionTo(LatLng pos, {String? knownTitle, String? knownSub}) {
-    setState(() {
-      _selectedPos = pos;
-      _showSuggestions = false;
-      if (knownTitle != null) {
-        _placeTitle = knownTitle;
-        _streetSubtitle = knownSub ?? 'Padang Bulan, Medan';
-        _searchController.text = knownTitle;
-      }
-    });
-    try {
-      _mapController.move(pos, 16.2);
-    } catch (_) {}
-
-    if (knownTitle == null) {
-      _geocodeDebounce?.cancel();
-      _geocodeDebounce = Timer(
-        const Duration(milliseconds: 300),
-        () => _reverseGeocode(pos),
-      );
-    }
-  }
-
-  Future<void> _useCurrentDeviceGps() async {
-    setState(() => _isGeocoding = true);
-    final gps = await MapRouteService.getCurrentDriverPosition(
-      campusFallback: widget.deviceGpsPosition,
-    );
-    if (!mounted) return;
-    _moveSelectionTo(gps.position);
-  }
-
-  Future<void> _onSearchSubmitted(String query) async {
-    final q = query.trim();
-    if (q.isEmpty) return;
-    setState(() {
-      _isGeocoding = true;
-      _showSuggestions = false;
-    });
-    final pos = await MapRouteService.searchOrResolveCoordinate(
-      q,
-      nearPos: _selectedPos,
-    );
-    if (!mounted) return;
-    setState(() {
-      _selectedPos = pos;
-      _isGeocoding = false;
-      _parseTitleAndSub(q);
-    });
-    try {
-      _mapController.move(pos, 16.2);
-    } catch (_) {}
-  }
-
-  @override
-  void dispose() {
-    _geocodeDebounce?.cancel();
-    _searchController.dispose();
-    _mapController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final query = _searchController.text.trim().toLowerCase();
-    final filteredPresets = query.isEmpty
-        ? _presetPlaces
-        : _presetPlaces.where((p) {
-            final t = (p['title'] as String).toLowerCase();
-            final s = (p['sub'] as String).toLowerCase();
-            return t.contains(query) || s.contains(query);
-          }).toList();
-
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color kPickerBg = isDark ? kBgDark : kBgLight;
-    final Color kPickerSurface = isDark ? const Color(0xFF1C2414) : Colors.white;
-    final Color kPickerBorder = isDark
-        ? const Color(0xFF2A3518)
-        : const Color(0xFFE8EDE0);
-    const Color kPickerAccent = kPrimary; // 0xFFC0F637 (Palet Utama GasKampus)
-    const Color kPickerAccentDeep = Color(0xFF8DBF1A);
-    const Color kPickerOnAccent = Color(0xFF0A0F02);
-    final Color kPickerTextPrimary = isDark
-        ? Colors.white
-        : const Color(0xFF0F1A02);
-    final Color kPickerTextSecondary = isDark
-        ? const Color(0xFF8A9E70)
-        : const Color(0xFF6B7A5A);
-
-    return Scaffold(
-      backgroundColor: kPickerBg,
-      body: Stack(
-        children: [
-          // ── 1. Full-Screen Interactive Map ──
-          Positioned.fill(
-            child: GasKampusLiveMap(
-              mapController: _mapController,
-              mapStyle: GasMapStyle.street,
-              initialCenter: _selectedPos,
-              initialZoom: 16.0,
-              onTap: (_, latLng) {
-                FocusScope.of(context).unfocus();
-                _moveSelectionTo(latLng);
-              },
-              markers: [
-                // Marker Titik Terpilih (Sesuai Palet Utama GasKampus kPrimary)
-                Marker(
-                  point: _selectedPos,
-                  width: 64,
-                  height: 76,
-                  alignment: Alignment.topCenter,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: kPickerAccent,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: kPickerOnAccent,
-                            width: 2.5,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.22),
-                              blurRadius: 10,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: const Center(
-                          child: Icon(
-                            Icons.circle,
-                            color: kPickerOnAccent,
-                            size: 11,
-                          ),
-                        ),
-                      ),
-                      Container(
-                        width: 4,
-                        height: 18,
-                        decoration: BoxDecoration(
-                          color: kPickerOnAccent,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // ── 2. Top Search Bar (Sesuai Palet Aplikasi) ──
-          Positioned(
-            top: MediaQuery.of(context).padding.top + 12,
-            left: 16,
-            right: 16,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  height: 52,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  decoration: BoxDecoration(
-                    color: kPickerSurface,
-                    borderRadius: BorderRadius.circular(26),
-                    border: Border.all(color: kPickerBorder),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.08),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        icon: Icon(
-                          Icons.arrow_back_ios_new_rounded,
-                          color: kPickerTextPrimary,
-                          size: 19,
-                        ),
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                      Expanded(
-                        child: TextField(
-                          controller: _searchController,
-                          style: TextStyle(
-                            color: kPickerTextPrimary,
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          onTap: () => setState(() => _showSuggestions = true),
-                          onChanged: (_) =>
-                              setState(() => _showSuggestions = true),
-                          onSubmitted: _onSearchSubmitted,
-                          decoration: InputDecoration(
-                            hintText: widget.isPickup
-                                ? 'Masukkan alamat untuk penjemputan...'
-                                : 'Masukkan alamat untuk pengantaran...',
-                            hintStyle: TextStyle(
-                              color: kPickerTextSecondary,
-                              fontSize: 14,
-                            ),
-                            border: InputBorder.none,
-                          ),
-                        ),
-                      ),
-                      if (_searchController.text.isNotEmpty)
-                        IconButton(
-                          icon: Icon(
-                            Icons.close_rounded,
-                            color: kPickerTextSecondary,
-                            size: 20,
-                          ),
-                          onPressed: () {
-                            setState(() {
-                              _searchController.clear();
-                              _showSuggestions = true;
-                            });
-                          },
-                        )
-                      else
-                        IconButton(
-                          icon: const Icon(
-                            Icons.search_rounded,
-                            color: kPickerAccentDeep,
-                            size: 21,
-                          ),
-                          onPressed: () =>
-                              _onSearchSubmitted(_searchController.text),
-                        ),
-                    ],
-                  ),
-                ),
-
-                // Daftar Saran Alamat Saat Mengetik / Memilih
-                // Dibungkus Material agar ListTile & ink splash render bersih tanpa exception.
-                if (_showSuggestions)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Material(
-                      color: kPickerSurface,
-                      elevation: 6,
-                      shadowColor: Colors.black.withValues(alpha: 0.14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
-                        side: BorderSide(color: kPickerBorder),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 230),
-                        child: ListView(
-                          shrinkWrap: true,
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          children: [
-                            ListTile(
-                              dense: true,
-                              leading: const CircleAvatar(
-                                radius: 16,
-                                backgroundColor: kPickerAccent,
-                                child: Icon(
-                                  Icons.my_location_rounded,
-                                  color: kPickerOnAccent,
-                                  size: 16,
-                                ),
-                              ),
-                              title: Text(
-                                'Gunakan Lokasi Saya Saat Ini (GPS)',
-                                style: TextStyle(
-                                  color: kPickerTextPrimary,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13.5,
-                                ),
-                              ),
-                              subtitle: Text(
-                                'Deteksi otomatis posisi perangkat saat ini',
-                                style: TextStyle(
-                                  color: kPickerTextSecondary,
-                                  fontSize: 11.5,
-                                ),
-                              ),
-                              onTap: () {
-                                FocusScope.of(context).unfocus();
-                                _useCurrentDeviceGps();
-                              },
-                            ),
-                            Divider(color: kPickerBorder, height: 1),
-                            ...filteredPresets.map((item) {
-                              return ListTile(
-                                dense: true,
-                                leading: Icon(
-                                  Icons.place_rounded,
-                                  color: kPickerAccentDeep,
-                                  size: 20,
-                                ),
-                                title: Text(
-                                  item['title'] as String,
-                                  style: TextStyle(
-                                    color: kPickerTextPrimary,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  item['sub'] as String,
-                                  style: TextStyle(
-                                    color: kPickerTextSecondary,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                                onTap: () {
-                                  FocusScope.of(context).unfocus();
-                                  _moveSelectionTo(
-                                    item['pos'] as LatLng,
-                                    knownTitle: item['title'] as String,
-                                    knownSub: item['sub'] as String,
-                                  );
-                                },
-                              );
-                            }),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-
-          // ── 3. Floating Right Buttons (+ , - , GPS) ──
-          Positioned(
-            right: 16,
-            bottom: 225,
-            child: Column(
-              children: [
-                _roundControlBtn(
-                  icon: Icons.add_rounded,
-                  surfaceColor: kPickerSurface,
-                  borderColor: kPickerBorder,
-                  iconColor: kPickerTextPrimary,
-                  onTap: () {
-                    final z = (_mapController.camera.zoom + 1.0).clamp(
-                      11.0,
-                      19.0,
-                    );
-                    _mapController.move(_mapController.camera.center, z);
-                  },
-                ),
-                const SizedBox(height: 10),
-                _roundControlBtn(
-                  icon: Icons.remove_rounded,
-                  surfaceColor: kPickerSurface,
-                  borderColor: kPickerBorder,
-                  iconColor: kPickerTextPrimary,
-                  onTap: () {
-                    final z = (_mapController.camera.zoom - 1.0).clamp(
-                      11.0,
-                      19.0,
-                    );
-                    _mapController.move(_mapController.camera.center, z);
-                  },
-                ),
-                const SizedBox(height: 10),
-                _roundControlBtn(
-                  icon: Icons.near_me_rounded,
-                  surfaceColor: kPickerSurface,
-                  borderColor: kPickerBorder,
-                  iconColor: kPickerAccentDeep,
-                  onTap: _useCurrentDeviceGps,
-                ),
-              ],
-            ),
-          ),
-
-          // ── 4. Bottom Sheet Card (Simpel tanpa cover box di dalam & Palet GasKampus) ──
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Container(
-              padding: EdgeInsets.fromLTRB(
-                22,
-                20,
-                22,
-                MediaQuery.of(context).padding.bottom + 20,
-              ),
-              decoration: BoxDecoration(
-                color: kPickerSurface,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(28),
-                ),
-                border: Border(
-                  top: BorderSide(color: kPickerBorder, width: 1),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 18,
-                    offset: const Offset(0, -4),
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        widget.isPickup ? 'Lokasi Jemput' : 'Tujuan',
-                        style: TextStyle(
-                          color: kPickerTextPrimary,
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: _useCurrentDeviceGps,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: const [
-                            Icon(
-                              Icons.my_location_rounded,
-                              size: 15,
-                              color: kPickerAccentDeep,
-                            ),
-                            SizedBox(width: 5),
-                            Text(
-                              'Lokasi Saat Ini',
-                              style: TextStyle(
-                                color: kPickerAccentDeep,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 40,
-                        decoration: const BoxDecoration(
-                          color: kPickerAccent,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          widget.isPickup
-                              ? Icons.my_location_rounded
-                              : Icons.flag_rounded,
-                          color: kPickerOnAccent,
-                          size: 20,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: _isGeocoding
-                            ? Text(
-                                'Mendeteksi nama jalan...',
-                                style: TextStyle(
-                                  color: kPickerTextSecondary,
-                                  fontSize: 15,
-                                ),
-                              )
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    _placeTitle,
-                                    style: TextStyle(
-                                      color: kPickerTextPrimary,
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    _streetSubtitle,
-                                    style: TextStyle(
-                                      color: kPickerTextSecondary,
-                                      fontSize: 13.5,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
-                              ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: ElevatedButton(
-                      onPressed: () {
-                        final finalAddr = _placeTitle.trim().isNotEmpty
-                            ? _placeTitle.trim()
-                            : 'Titik Peta (${_selectedPos.latitude.toStringAsFixed(4)}, ${_selectedPos.longitude.toStringAsFixed(4)})';
-                        Navigator.pop(
-                          context,
-                          _PickedLocationResult(
-                            position: _selectedPos,
-                            address: finalAddr,
-                          ),
-                        );
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: kPickerAccent,
-                        foregroundColor: kPickerOnAccent,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                      ),
-                      child: const Text(
-                        'Selesai',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _roundControlBtn({
-    required IconData icon,
-    required VoidCallback onTap,
-    required Color surfaceColor,
-    required Color borderColor,
-    required Color iconColor,
-  }) {
-    return Material(
-      color: surfaceColor,
-      shape: CircleBorder(
-        side: BorderSide(color: borderColor, width: 1),
-      ),
-      elevation: 2,
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: SizedBox(
-          width: 46,
-          height: 46,
-          child: Icon(icon, color: iconColor, size: 21),
-        ),
-      ),
-    );
-  }
-}
-
 class _ActiveOrderScreen extends StatefulWidget {
   final String orderId;
   final String pickupAddress;
@@ -3051,6 +2364,7 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
   Timer? _otwTimer;
   Timer? _escalateTimer;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _orderSub;
+  String _driverId = '';
   String _driverName = 'Driver GasKampus';
   String _driverVehicle = 'Motor Kampus';
   String _driverPlate = '-';
@@ -3115,6 +2429,7 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
       final data = snap.data() ?? {};
       final status = (data['status'] ?? 'searching').toString();
       final tierLabel = (data['dispatchTierLabel'] ?? '').toString().trim();
+      final dId = (data['driverId'] ?? '').toString().trim();
       final dName = (data['driverName'] ?? '').toString().trim();
       final dVeh = (data['driverVehicle'] ?? '').toString().trim();
       final dPlate = (data['driverPlate'] ?? '').toString().trim();
@@ -3125,6 +2440,7 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
 
       setState(() {
         if (tierLabel.isNotEmpty) _dispatchTierLabel = tierLabel;
+        if (dId.isNotEmpty) _driverId = dId;
         if (dName.isNotEmpty) _driverName = dName;
         if (dVeh.isNotEmpty) _driverVehicle = dVeh;
         if (dPlate.isNotEmpty) _driverPlate = dPlate;
@@ -3457,6 +2773,44 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
     if (_phase == _RidePhase.onTrip) _toggleSimulation();
   }
 
+  Future<void> _promptAndCancelOrder() async {
+    final reason = await showCancelReasonSheet(
+      context,
+      title: 'Batalkan Pesanan Antar?',
+      subtitle: 'Pilih alasan kenapa kamu membatalkan pesanan ini:',
+    );
+    if (reason == null || !mounted) return;
+
+    bool refunded = false;
+    if (widget.orderId.isNotEmpty && !widget.orderId.startsWith('ride_')) {
+      refunded = await RideDispatchService().cancelRideOrderByPassenger(
+        widget.orderId,
+        reason: reason,
+      );
+    }
+    if (!mounted) return;
+    AppNotificationStore.add(
+      title: 'Pesanan Antar Dibatalkan',
+      message: refunded
+          ? 'Alasan: $reason. Dana ${widget.fareLabel} telah dikembalikan ke saldo GasPay.'
+          : 'Alasan: $reason.',
+      icon: Icons.cancel_rounded,
+      color: Colors.redAccent,
+    );
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          refunded
+              ? 'Pesanan dibatalkan ($reason). Dana ${widget.fareLabel} dikembalikan ke GasPay.'
+              : 'Pesanan dibatalkan · Alasan: $reason',
+        ),
+        backgroundColor: refunded ? Colors.green : Colors.redAccent,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    widget.onBack();
+  }
+
   Widget _buildSearchingPanel(Color tp, Color ts) {
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -3508,27 +2862,7 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
         ),
         const SizedBox(height: 10),
         TextButton(
-          onPressed: () async {
-            bool refunded = false;
-            if (widget.orderId.isNotEmpty &&
-                !widget.orderId.startsWith('ride_')) {
-              refunded = await RideDispatchService()
-                  .cancelRideOrderByPassenger(widget.orderId);
-            }
-            if (!mounted) return;
-            if (refunded) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    'Pesanan dibatalkan. Dana ${widget.fareLabel} telah dikembalikan ke saldo GasPay.',
-                  ),
-                  backgroundColor: Colors.green,
-                  behavior: SnackBarBehavior.floating,
-                ),
-              );
-            }
-            widget.onBack();
-          },
+          onPressed: _promptAndCancelOrder,
           child: Text(
             'Batalkan pesanan',
             style: _body(Colors.redAccent, 13, FontWeight.bold),
@@ -3871,13 +3205,36 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
   }
 
   Future<void> _saveDriverRating(String moodId, String note) async {
+    final score = RatingService.moodToScore(moodId);
     try {
+      String targetDriverId = _driverId.trim();
+      if (targetDriverId.isEmpty &&
+          widget.orderId.isNotEmpty &&
+          !widget.orderId.startsWith('ride_')) {
+        final orderSnap = await FirebaseFirestore.instance
+            .collection('orders')
+            .doc(widget.orderId)
+            .get();
+        targetDriverId = (orderSnap.data()?['driverId'] ?? '').toString().trim();
+      }
+      if (targetDriverId.isNotEmpty) {
+        await RatingService().rateUser(
+          targetUid: targetDriverId,
+          score: score,
+          orderId: widget.orderId,
+          raterRole: 'mahasiswa',
+          note: note,
+        );
+      }
       await FirebaseFirestore.instance
           .collection('driver_ratings')
           .add({
+            'orderId': widget.orderId,
             'passengerId': FirebaseAuth.instance.currentUser?.uid,
+            'driverId': targetDriverId,
             'driverName': _driverName,
             'mood': moodId,
+            'rating': score,
             'note': note,
             'serviceLabel': widget.serviceLabel,
             'fareLabel': widget.fareLabel,
@@ -4505,6 +3862,24 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
                                   ),
                                 ],
                               ),
+                              if (_phase == _RidePhase.found ||
+                                  _phase == _RidePhase.otw ||
+                                  _phase == _RidePhase.pickupArrived) ...[
+                                const SizedBox(height: 6),
+                                Center(
+                                  child: TextButton(
+                                    onPressed: _promptAndCancelOrder,
+                                    child: Text(
+                                      'Batalkan pesanan',
+                                      style: _body(
+                                        Colors.redAccent,
+                                        12.5,
+                                        FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                               SizedBox(
                                 height:
                                     MediaQuery.of(context).padding.bottom + 8,

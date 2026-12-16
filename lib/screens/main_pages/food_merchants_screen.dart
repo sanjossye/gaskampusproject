@@ -9,8 +9,10 @@ import '../../models/merchant_model.dart';
 import '../../services/fare_pricing_service.dart';
 import '../../services/map_route_service.dart';
 import '../../services/merchant_service.dart';
+import '../../services/rating_service.dart';
 import '../../services/wallet_service.dart';
 import '../../widgets/insufficient_gaspay_sheet.dart';
+import '../../widgets/location_map_picker_screen.dart';
 import '../payment_success_screen.dart';
 import 'food_order_tracking_screen.dart';
 import 'service_order_screen.dart';
@@ -372,7 +374,7 @@ class _FoodMerchantsScreenState extends State<FoodMerchantsScreen> {
                       ),
                       const SizedBox(width: 3),
                       Text(
-                        merchant.rating.toStringAsFixed(1),
+                        RatingService.formatDisplay(merchant.rating),
                         style: _body(tp, 12.5, FontWeight.bold),
                       ),
                     ],
@@ -473,11 +475,13 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
   int _selectedPayment = 0; // 0: GasPay, 1: QRIS, 2: Tunai
   int _walletBalance = 0;
   bool _submitting = false;
+  late LatLng _deliveryPos;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
 
   @override
   void initState() {
     super.initState();
+    _deliveryPos = widget.studentPos;
     _detectStudentDeliveryAddress();
     _listenWallet();
   }
@@ -517,9 +521,31 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
   double get _distanceKm {
     final meters = MapRouteService.distanceInMeters(
       LatLng(widget.merchant.latitude, widget.merchant.longitude),
-      widget.studentPos,
+      _deliveryPos,
     );
     return math.max(0.5, meters / 1000.0);
+  }
+
+  Future<void> _pickDeliveryLocationOnMap(StateSetter setSheet) async {
+    final result = await Navigator.push<PickedLocationResult>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LocationMapPickerScreen(
+          title: 'Alamat Pengantaran Makanan',
+          searchHint: 'Cari alamat antar (mis. Fasilkom, Kosan, Kopken)...',
+          confirmLabel: 'Pilih Alamat Antar',
+          initialPosition: _deliveryPos,
+          initialAddress: _destAddressCtrl.text.trim(),
+          deviceGpsPosition: widget.studentPos,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _deliveryPos = result.position;
+      _destAddressCtrl.text = result.address;
+    });
+    setSheet(() {});
   }
 
   int get _deliveryFee => FarePricingService.calculateMotorFare(_distanceKm);
@@ -583,8 +609,8 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
                       icon: Icons.storefront_rounded,
                     ),
                     MapRouteService.buildPlacePinMarker(
-                      point: widget.studentPos,
-                      label: 'Lokasimu',
+                      point: _deliveryPos,
+                      label: 'Lokasi Antar',
                       color: const Color(0xFF16A34A),
                       icon: Icons.person_pin_circle_rounded,
                     ),
@@ -765,10 +791,37 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  // Alamat Pengantaran Mahasiswa
-                  Text(
-                    'Alamat Pengantaran Kamu',
-                    style: _body(tp, 13, FontWeight.bold),
+                  // Alamat Pengantaran Mahasiswa (bisa ketik manual atau pilih lewat peta)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Alamat Pengantaran Kamu',
+                        style: _body(tp, 13, FontWeight.bold),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => _pickDeliveryLocationOnMap(setSheet),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          backgroundColor: kPrimary.withValues(alpha: 0.25),
+                          foregroundColor: tp,
+                          shape: const StadiumBorder(),
+                        ),
+                        icon: const Icon(Icons.map_rounded, size: 14),
+                        label: const Text(
+                          'Pilih di Peta',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 6),
                   TextField(
@@ -987,6 +1040,10 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
           'originName': widget.merchant.name,
           'originAddress': widget.merchant.address,
           'destinationAddress': dest,
+          'pickupLat': widget.merchant.latitude,
+          'pickupLng': widget.merchant.longitude,
+          'destLat': _deliveryPos.latitude,
+          'destLng': _deliveryPos.longitude,
           'note': _noteCtrl.text.trim(),
           'foodSubtotal': _foodSubtotal,
           'deliveryFare': _deliveryFee,
@@ -1200,7 +1257,7 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        widget.merchant.rating.toStringAsFixed(1),
+                        RatingService.formatDisplay(widget.merchant.rating),
                         style: _body(tp, 14, FontWeight.bold),
                       ),
                     ],

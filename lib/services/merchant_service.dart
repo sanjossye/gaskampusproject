@@ -131,8 +131,9 @@ class MerchantService {
         bannerHeadline: 'Gratis Es Teh setiap pembelian Paket Komplit!',
         bannerTheme: 'orange',
         isOpen: true,
-        rating: 4.9,
-        totalOrders: 248,
+        rating: 0.0,
+        ratingCount: 0,
+        totalOrders: 0,
         createdAt: now,
         updatedAt: now,
         menus: const [
@@ -179,8 +180,9 @@ class MerchantService {
         bannerHeadline: 'Kopi Susu Gula Aren mulai Rp 10.000 khusus Mahasiswa!',
         bannerTheme: 'lime',
         isOpen: true,
-        rating: 4.8,
-        totalOrders: 175,
+        rating: 0.0,
+        ratingCount: 0,
+        totalOrders: 0,
         createdAt: now,
         updatedAt: now,
         menus: const [
@@ -349,6 +351,7 @@ class MerchantService {
 
     String driverId = '';
     String passengerId = '';
+    String merchantId = '';
     String merchantName = 'GasMakan';
     DriverSettlement? settled;
 
@@ -360,6 +363,7 @@ class MerchantService {
       final bool alreadySettled = data['walletSettled'] == true;
       driverId = (data['driverId'] ?? '').toString().trim();
       passengerId = (data['passengerId'] ?? '').toString().trim();
+      merchantId = (data['merchantId'] ?? '').toString().trim();
       merchantName =
           (data['merchantName'] ?? data['originName'] ?? 'GasMakan').toString();
       final int deliveryFare =
@@ -404,6 +408,17 @@ class MerchantService {
         },
         SetOptions(merge: true),
       );
+
+      if (!alreadySettled && merchantId.isNotEmpty) {
+        tx.set(
+          _merchants.doc(merchantId),
+          {
+            'totalOrders': FieldValue.increment(1),
+            'updatedAt': nowIso,
+          },
+          SetOptions(merge: true),
+        );
+      }
 
       if (!alreadySettled &&
           driverId.isNotEmpty &&
@@ -492,12 +507,133 @@ class MerchantService {
   }
 
   /// Perbarui status pesanan makanan oleh merchant (`accepted`, `preparing`, `going_to_merchant`, `picked_up`, `onTrip`, `completed`, `cancelled`).
-  Future<void> updateOrderStatus(String orderId, String status) async {
+  Future<void> updateOrderStatus(
+    String orderId,
+    String status, {
+    String? cancelReason,
+  }) async {
     final now = DateTime.now().toIso8601String();
-    await _orders.doc(orderId).update({
+    final orderRef = _orders.doc(orderId);
+    if (status == 'completed') {
+      await _db.runTransaction<void>((tx) async {
+        final snap = await tx.get(orderRef);
+        final data = snap.data() ?? {};
+        final prevStatus = (data['status'] ?? '').toString();
+        final merchantId = (data['merchantId'] ?? '').toString().trim();
+        tx.set(
+          orderRef,
+          {
+            'status': 'completed',
+            'paymentStatus': 'paid',
+            'completedAt': data['completedAt'] ?? now,
+            'updatedAt': now,
+          },
+          SetOptions(merge: true),
+        );
+        if (prevStatus != 'completed' && merchantId.isNotEmpty) {
+          tx.set(
+            _merchants.doc(merchantId),
+            {
+              'totalOrders': FieldValue.increment(1),
+              'updatedAt': now,
+            },
+            SetOptions(merge: true),
+          );
+        }
+      });
+      return;
+    }
+
+    if (status == 'cancelled') {
+      // Jika pesanan dibayar GasPay dan belum direfund, kembalikan dana ke penumpang
+      String passengerId = '';
+      int refundAmount = 0;
+      String merchantName = 'GasMakan';
+      await _db.runTransaction<void>((tx) async {
+        final snap = await tx.get(orderRef);
+        final data = snap.data() ?? {};
+        final alreadyRefunded = data['walletRefunded'] == true;
+        final charged = data['walletCharged'] == true;
+        final method = (data['paymentMethod'] ?? '').toString().toLowerCase();
+        passengerId = (data['passengerId'] ?? '').toString().trim();
+        merchantName = (data['merchantName'] ?? 'Merchant').toString();
+        final fare = (data['fareAmount'] as num?)?.toInt() ?? 0;
+
+        final shouldRefund =
+            !alreadyRefunded &&
+            charged &&
+            method.contains('gaspay') &&
+            passengerId.isNotEmpty &&
+            fare > 0;
+
+        DocumentReference<Map<String, dynamic>>? pWalletRef;
+        int curBal = 0;
+        if (shouldRefund) {
+          pWalletRef = _db.collection('wallets').doc(passengerId);
+          final wSnap = await tx.get(pWalletRef);
+          curBal = (wSnap.data()?['balance'] as num?)?.toInt() ?? 0;
+        }
+
+        tx.set(
+          orderRef,
+          {
+            'status': 'cancelled',
+            'cancelReason':
+                (cancelReason ?? 'Dibatalkan').trim().isNotEmpty
+                    ? (cancelReason ?? 'Dibatalkan').trim()
+                    : 'Dibatalkan',
+            'cancelledAt': now,
+            'updatedAt': now,
+            if (shouldRefund) 'walletRefunded': true,
+            if (shouldRefund) 'paymentStatus': 'refunded',
+          },
+          SetOptions(merge: true),
+        );
+
+        if (shouldRefund && pWalletRef != null) {
+          refundAmount = fare;
+          tx.set(
+            pWalletRef,
+            {
+              'userId': passengerId,
+              'balance': curBal + fare,
+              'updatedAt': now,
+            },
+            SetOptions(merge: true),
+          );
+          final txRef = pWalletRef.collection('transactions').doc();
+          tx.set(txRef, {
+            'transactionId': txRef.id,
+            'walletId': passengerId,
+            'type': 'refund',
+            'amount': fare,
+            'description':
+                'Pengembalian dana pembatalan GasMakan ($merchantName)',
+            'relatedOrderId': orderId,
+            'createdAt': now,
+          });
+        }
+      });
+
+      if (refundAmount > 0 && passengerId.isNotEmpty) {
+        try {
+          await NotificationService.addNotification(
+            uid: passengerId,
+            title: 'Dana GasMakan Dikembalikan',
+            body:
+                'Pesanan dari $merchantName dibatalkan. Saldo Rp ${WalletService.formatRupiah(refundAmount)} telah dikembalikan ke GasPay Anda.',
+            type: 'topup',
+            amount: refundAmount,
+            relatedId: orderId,
+          );
+        } catch (_) {}
+      }
+      return;
+    }
+
+    await orderRef.update({
       'status': status,
       'updatedAt': now,
-      if (status == 'completed') 'completedAt': now,
     });
   }
 

@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../../widgets/gas_faces.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
+import '../driver_pages/home/driver_home_screen.dart';
 import '../login_screen.dart';
 import '../wallet_screen.dart';
 import 'favorite_drivers_screen.dart';
@@ -42,9 +43,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _studentName = 'Mahasiswa';
   String _studentNim = '-';
   String _studentFaculty = 'USU Medan';
+  String _userRole = 'mahasiswa';
   int _walletBalance = 0;
   int _totalTrips = 0;
-  double _rating = 5.0;
+  double _rating = 0.0;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
 
@@ -83,9 +85,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 _studentFaculty = facultyDisplayName(data['facultas'].toString());
               }
               _profileImage = (data['photoUrl'] ?? '').toString().trim();
+              _userRole = (data['role'] ?? 'mahasiswa').toString().trim();
               _totalTrips = (data['totalTrips'] as num?)?.toInt() ?? 0;
               final r = (data['rating'] as num?)?.toDouble() ?? 0.0;
-              _rating = r > 0 ? r : 5.0;
+              _rating = r > 0 ? r : 0.0;
             });
           }
         });
@@ -496,6 +499,95 @@ class _ProfileScreenState extends State<ProfileScreen> {
           // ── 3. Stats Grid ──
           SliverToBoxAdapter(child: _buildStatsGrid(tp, ts)),
 
+          // ── 3b. Switch Kembali ke Mode Driver (hanya untuk akun driver_kampus) ──
+          if (_userRole == 'driver_kampus')
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: InkWell(
+                  onTap: () {
+                    Navigator.pushAndRemoveUntil(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const DriverHomeScreen(),
+                      ),
+                      (route) => false,
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(18),
+                  child: Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1A1A1A),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: kPrimary.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: kPrimary.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.two_wheeler_rounded,
+                            color: kPrimary,
+                            size: 22,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Kembali ke Mode Driver Mahasiswa',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Aktifkan Mode Siap Narik & ambil orderan kampus',
+                                style: TextStyle(
+                                  color: Color(0xFF94A3B8),
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: kPrimary,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: const Text(
+                            'Buka',
+                            style: TextStyle(
+                              color: Colors.black,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
           // ── 4. Menu List ──
           SliverToBoxAdapter(
               child: _buildMenuList(
@@ -644,7 +736,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           const SizedBox(width: 12),
           _buildStatCard(
             'RATING',
-            _rating.toStringAsFixed(1),
+            _rating > 0 ? _rating.toStringAsFixed(1) : '-',
             tp,
             ts,
             icon: Icons.star_rounded,
@@ -839,7 +931,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: () {
+          onTap: () async {
+            await FirebaseAuth.instance.signOut();
+            if (!context.mounted) return;
             Navigator.pushAndRemoveUntil(
               context,
               MaterialPageRoute(builder: (context) => const LoginScreen()),
