@@ -50,6 +50,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   String _verificationStatus = 'pending';
   String _verificationNote = '';
   bool _profileLoaded = false;
+  bool _didInitialPresenceSync = false;
   String? _boundDriverUid;
   String _driverAddress = '';
 
@@ -88,7 +89,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     _listenDriverProfile();
     _initDeviceGps();
     _presenceTimer = Timer.periodic(
-      const Duration(seconds: 45),
+      const Duration(seconds: 60),
       (_) {
         if (_effectiveOnline) _syncPresence();
       },
@@ -147,7 +148,13 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           _isWorking = data['isOnline'] as bool;
         }
       });
-      _syncPresence();
+      if (!_didInitialPresenceSync) {
+        _didInitialPresenceSync = true;
+        _syncPresence();
+      } else if (!canDrive && data['isOnline'] == true) {
+        // Hanya paksa offline sekali jika Firestore masih menandai online saat belum disetujui
+        _syncPresence(force: true);
+      }
     });
 
     _walletSub = FirebaseFirestore.instance
@@ -163,7 +170,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     });
   }
 
-  Future<void> _syncPresence() async {
+  Future<void> _syncPresence({bool force = false}) async {
     if (!_profileLoaded) return;
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || (_boundDriverUid != null && uid != _boundDriverUid)) {
@@ -174,6 +181,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       isOnline: _effectiveOnline,
       canTakeOrders: _canTakeOrders,
       position: _driverGps,
+      force: force,
     );
     if (_activeOrderId != null && _activeOrderId!.isNotEmpty) {
       await MapRouteService.syncDriverLocation(
@@ -190,18 +198,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       return;
     }
     setState(() => _isWorking = val);
-    await _syncPresence();
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null &&
-        (_boundDriverUid == null || user.uid == _boundDriverUid)) {
-      try {
-        await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-          'isOnline': val,
-          'lastSeenAt': DateTime.now().toIso8601String(),
-          'updatedAt': DateTime.now().toIso8601String(),
-        }, SetOptions(merge: true));
-      } catch (_) {}
-    }
+    await _syncPresence(force: true);
   }
 
   void _showApprovalRequiredDialog() {

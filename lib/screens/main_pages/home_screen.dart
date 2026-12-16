@@ -83,6 +83,9 @@ class _HomeScreenState extends State<HomeScreen>
   StreamSubscription<User?>? _authSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
+  String? _attachedUid;
+  Stream<int>? _unreadNotifStream;
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _onlineDriversStream;
 
   // Live GPS State untuk Mahasiswa (tetap meminta lokasi real perangkat)
   LatLng _studentGps =
@@ -114,9 +117,17 @@ class _HomeScreenState extends State<HomeScreen>
 
   void _loadUserData() {
     void attachForUser(User? user) {
+      if (user?.uid == _attachedUid && _userSub != null) return;
+      _attachedUid = user?.uid;
       _userSub?.cancel();
       _walletSub?.cancel();
-      if (user == null) return;
+      if (user == null) {
+        if (mounted) setState(() => _unreadNotifStream = null);
+        return;
+      }
+      _unreadNotifStream = NotificationService.streamUnreadCount(
+        user.uid,
+      ).asBroadcastStream();
 
       _userSub = FirebaseFirestore.instance
           .collection('users')
@@ -205,6 +216,11 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
+    _onlineDriversStream = FirebaseFirestore.instance
+        .collection('users')
+        .where('isOnline', isEqualTo: true)
+        .snapshots()
+        .asBroadcastStream();
     _loadUserData();
     _initStudentGps();
     SessionOrderStore.purgeOlderThanOneMonthDatabase();
@@ -366,11 +382,7 @@ class _HomeScreenState extends State<HomeScreen>
           ),
           const SizedBox(width: 8),
           StreamBuilder<int>(
-            stream: FirebaseAuth.instance.currentUser?.uid != null
-                ? NotificationService.streamUnreadCount(
-                    FirebaseAuth.instance.currentUser!.uid,
-                  )
-                : const Stream<int>.empty(),
+            stream: _unreadNotifStream ?? const Stream<int>.empty(),
             builder: (context, snap) {
               final unread = snap.data ?? 0;
               return GestureDetector(
@@ -1121,17 +1133,15 @@ class _HomeScreenState extends State<HomeScreen>
   // ─────────────────────────────────────────────────────────────────────────
   Widget _buildDriversRow(Color tp, Color ts, bool isDark) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: FirebaseFirestore.instance
-          .collection('users')
-          .where('role', whereIn: ['driver_kampus', 'driver_umum'])
-          .where('isOnline', isEqualTo: true)
-          .snapshots(),
+      stream: _onlineDriversStream,
       builder: (context, snapshot) {
         final List<Map<String, String>> drivers = [];
 
         if (snapshot.hasData) {
           for (final doc in snapshot.data!.docs) {
             final data = doc.data();
+            final role = (data['role'] ?? '').toString();
+            if (role != 'driver_kampus' && role != 'driver_umum') continue;
             if (!UserModel.canDriverTakeOrders(data)) continue;
             if (!RideDispatchService.isDriverPresenceFresh(data)) continue;
 

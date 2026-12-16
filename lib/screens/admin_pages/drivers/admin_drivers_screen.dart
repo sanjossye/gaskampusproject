@@ -25,6 +25,7 @@ class AdminDriversScreen extends StatefulWidget {
 class _AdminDriversScreenState extends State<AdminDriversScreen>
     with SingleTickerProviderStateMixin {
   final AdminService _adminService = AdminService();
+  late final Stream<List<UserModel>> _allUsersStream;
   late TabController _tabController;
   String _searchQuery = '';
   bool _isSeeding = false;
@@ -32,6 +33,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
   @override
   void initState() {
     super.initState();
+    _allUsersStream = _adminService.getAllUsersStream().asBroadcastStream();
     _tabController = TabController(
       length: 4,
       vsync: this,
@@ -925,7 +927,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
       backgroundColor: bg,
       body: SafeArea(
         child: StreamBuilder<List<UserModel>>(
-          stream: _adminService.getAllUsersStream(),
+          stream: _allUsersStream,
           builder: (context, snapshot) {
             final List<UserModel> allUsers = snapshot.data ?? [];
             final bool isLoading = snapshot.connectionState == ConnectionState.waiting && allUsers.isEmpty;

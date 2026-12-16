@@ -294,10 +294,21 @@ class MerchantService {
         .snapshots();
   }
 
-  /// Stream semua pesanan makanan aktif untuk Driver (Driver Mahasiswa & Driver Umum).
+  /// Stream pesanan makanan aktif untuk Driver (Driver Mahasiswa & Driver Umum).
+  /// Menggunakan single-field `whereIn` pada `status` agar tidak membaca riwayat lama.
   Stream<QuerySnapshot<Map<String, dynamic>>> streamActiveFoodOrders() {
     return _orders
-        .where('serviceType', isEqualTo: 'makan')
+        .where(
+          'status',
+          whereIn: const [
+            'pending',
+            'accepted',
+            'preparing',
+            'going_to_merchant',
+            'picked_up',
+            'onTrip',
+          ],
+        )
         .snapshots();
   }
 

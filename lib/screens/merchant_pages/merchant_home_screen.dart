@@ -50,10 +50,18 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
   String _ownerPhone = '';
 
   String? get _uid => _auth.currentUser?.uid;
+  Stream<MerchantModel?>? _storeStream;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _ordersStream;
 
   @override
   void initState() {
     super.initState();
+    final uid = _uid;
+    if (uid != null) {
+      _storeStream = _merchantService.streamMerchantById(uid).asBroadcastStream();
+      _ordersStream =
+          _merchantService.streamMerchantOrders(uid).asBroadcastStream();
+    }
     _loadOwnerInfoAndEnsureStore();
   }
 
@@ -169,11 +177,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
                 ),
               )
             : StreamBuilder<MerchantModel?>(
-                stream: _merchantService.streamMerchantById(uid),
+                stream: _storeStream ?? const Stream.empty(),
                 builder: (context, storeSnap) {
                   final store = storeSnap.data ?? _defaultFallbackStore();
                   return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                    stream: _merchantService.streamMerchantOrders(uid),
+                    stream: _ordersStream ?? const Stream.empty(),
                     builder: (context, orderSnap) {
                       final orders = orderSnap.data?.docs ?? const [];
                       return switch (_navIndex) {

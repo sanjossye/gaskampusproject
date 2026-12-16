@@ -32,6 +32,14 @@ class _DriverFoodOrdersSectionState extends State<DriverFoodOrdersSection> {
   final MerchantService _merchantService = MerchantService();
   final Set<String> _busyIds = {};
   final Set<String> _checkedIds = {};
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _foodOrdersStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _foodOrdersStream =
+        _merchantService.streamActiveFoodOrders().asBroadcastStream();
+  }
 
   Future<void> _runAction(String orderId, Future<void> Function() task) async {
     if (_busyIds.contains(orderId)) return;
@@ -68,12 +76,14 @@ class _DriverFoodOrdersSectionState extends State<DriverFoodOrdersSection> {
     final ts = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: _merchantService.streamActiveFoodOrders(),
+      stream: _foodOrdersStream,
       builder: (context, snapshot) {
         if (!snapshot.hasData) return const SizedBox.shrink();
 
         final activeDocs = snapshot.data!.docs.where((d) {
-          final st = (d.data()['status'] ?? 'pending').toString();
+          final data = d.data();
+          if ((data['serviceType'] ?? '').toString() != 'makan') return false;
+          final st = (data['status'] ?? 'pending').toString();
           return st != 'completed' && st != 'cancelled';
         }).toList()
           ..sort((a, b) {

@@ -27,6 +27,7 @@ class _DriverUmumJadwalScreenState extends State<DriverUmumJadwalScreen> {
   late int _viewYear;
   bool _isCalendarExpanded = false;
   Timer? _clockTimer;
+  Stream<DriverScheduleState>? _shiftStream;
 
   static const List<String> _monthNames = [
     '',
@@ -76,6 +77,7 @@ class _DriverUmumJadwalScreenState extends State<DriverUmumJadwalScreen> {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid != null) {
       DriverShiftService.ensureInitialized(uid);
+      _shiftStream = DriverShiftService.streamSchedule(uid).asBroadcastStream();
     }
 
     // Refresh otomatis setiap 30 detik agar status shift & jam online live mengikuti jam sekarang
@@ -425,9 +427,7 @@ class _DriverUmumJadwalScreenState extends State<DriverUmumJadwalScreen> {
       color: bgColor,
       child: SafeArea(
         child: StreamBuilder<DriverScheduleState>(
-          stream: uid != null
-              ? DriverShiftService.streamSchedule(uid)
-              : Stream.value(DriverScheduleState.defaults(now)),
+          stream: _shiftStream ?? Stream.value(DriverScheduleState.defaults(now)),
           builder: (context, snapshot) {
             final state = snapshot.data ?? DriverScheduleState.defaults(now);
             final onlineText = state.formattedOnlineDuration(now);

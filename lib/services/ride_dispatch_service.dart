@@ -43,6 +43,10 @@ class RideDispatchService {
   static const double _nearbyRadiusMeters = 3000.0;
   static const int presenceFreshSeconds = 180;
   static const int offerTimeoutSeconds = 15;
+  static const int _minPresenceWriteIntervalSeconds = 25;
+
+  static final Map<String, DateTime> _lastPresenceWriteAt = {};
+  static final Map<String, bool> _lastPresenceOnlineState = {};
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
@@ -103,6 +107,7 @@ class RideDispatchService {
     String? name,
     String? vehicleBrand,
     String? vehiclePlate,
+    bool force = false,
   }) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
@@ -110,7 +115,22 @@ class RideDispatchService {
       return;
     }
     final effectiveOnline = isOnline && canTakeOrders;
-    final now = DateTime.now().toIso8601String();
+    final nowDt = DateTime.now();
+    final lastWrite = _lastPresenceWriteAt[user.uid];
+    final lastOnline = _lastPresenceOnlineState[user.uid];
+
+    // Guard keras anti-spam kuota Firestore: abaikan write berulang dalam <25 detik
+    // selama status online tidak berubah dan tidak dipaksa (force).
+    if (!force &&
+        lastWrite != null &&
+        lastOnline == effectiveOnline &&
+        nowDt.difference(lastWrite).inSeconds < _minPresenceWriteIntervalSeconds) {
+      return;
+    }
+    _lastPresenceWriteAt[user.uid] = nowDt;
+    _lastPresenceOnlineState[user.uid] = effectiveOnline;
+
+    final now = nowDt.toIso8601String();
     final payload = <String, dynamic>{
       'isOnline': effectiveOnline,
       'lastSeenAt': now,
@@ -126,11 +146,16 @@ class RideDispatchService {
     } catch (_) {}
   }
 
-  /// Stream semua pesanan antar (`serviceType == 'antar'`) untuk panel driver.
+  /// Stream pesanan aktif (belum selesai/batal) untuk panel driver.
+  /// Menggunakan filter single-field `whereIn` pada `status` agar tidak memerlukan
+  /// composite index dan TIDAK pernah membaca ulang riwayat pesanan lama.
   Stream<QuerySnapshot<Map<String, dynamic>>> streamRideOrders() {
     return _db
         .collection('orders')
-        .where('serviceType', isEqualTo: 'antar')
+        .where(
+          'status',
+          whereIn: const ['searching', 'accepted', 'onPickup', 'arrived', 'onTrip'],
+        )
         .snapshots();
   }
 

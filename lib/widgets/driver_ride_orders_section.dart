@@ -113,7 +113,9 @@ class _DriverIncomingOrderListenerState
   void initState() {
     super.initState();
     _sub = _dispatch.streamRideOrders().listen((snap) {
-      _latestDocs = snap.docs;
+      _latestDocs = snap.docs
+          .where((d) => (d.data()['serviceType'] ?? '').toString() == 'antar')
+          .toList();
       _evaluateIncomingOffers();
     });
     // Periksa ulang tiap 3 detik agar order yang baru melewati timeout 15 detik
@@ -499,13 +501,16 @@ class DriverRideOrdersSection extends StatefulWidget {
 class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
   final RideDispatchService _dispatch = RideDispatchService();
   final Set<String> _busyIds = {};
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _ordersStream;
   Timer? _tickTimer;
 
   @override
   void initState() {
     super.initState();
-    // Refresh tampilan tiap 4 detik agar order yang baru melewati timeout 15s otomatis tampil
-    _tickTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _ordersStream = _dispatch.streamRideOrders().asBroadcastStream();
+    // Refresh tampilan lokal tiap 5 detik agar order yang baru melewati timeout 15s otomatis tampil
+    // (stream sudah di-cache di initState sehingga TIDAK pernah re-subscribe ke Firestore).
+    _tickTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (mounted) setState(() {});
     });
   }
@@ -622,9 +627,11 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
     }
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: _dispatch.streamRideOrders(),
+      stream: _ordersStream,
       builder: (context, snapshot) {
-        final docs = snapshot.data?.docs ?? [];
+        final docs = (snapshot.data?.docs ?? [])
+            .where((d) => (d.data()['serviceType'] ?? '').toString() == 'antar')
+            .toList();
 
         // 1. Order aktif yang sedang dijalankan oleh driver ini
         final myActiveTrips = docs.where((d) {

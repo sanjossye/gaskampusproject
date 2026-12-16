@@ -3962,10 +3962,19 @@ class _RiwayatScreen extends StatefulWidget {
 class _RiwayatScreenState extends State<_RiwayatScreen> {
   int _selectedTab = 0;
   bool _isDeletingAll = false;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _passengerOrdersStream;
 
   @override
   void initState() {
     super.initState();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _passengerOrdersStream = FirebaseFirestore.instance
+          .collection('orders')
+          .where('passengerId', isEqualTo: uid)
+          .snapshots()
+          .asBroadcastStream();
+    }
     _runOneMonthAutoCleanup();
   }
 
@@ -4199,15 +4208,7 @@ class _RiwayatScreenState extends State<_RiwayatScreen> {
           ),
           Expanded(
             child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: FirebaseAuth.instance.currentUser == null
-                  ? null
-                  : FirebaseFirestore.instance
-                        .collection('orders')
-                        .where(
-                          'passengerId',
-                          isEqualTo: FirebaseAuth.instance.currentUser!.uid,
-                        )
-                        .snapshots(),
+              stream: _passengerOrdersStream,
               builder: (context, snapshot) {
                 final seenIds = <String>{};
                 final serviceOrders = <_ServiceOrderData>[];

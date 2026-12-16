@@ -28,6 +28,7 @@ class DriverVerificationScreen extends StatefulWidget {
 class _DriverVerificationScreenState extends State<DriverVerificationScreen>
     with SingleTickerProviderStateMixin {
   final AdminService _adminService = AdminService();
+  late final Stream<List<UserModel>> _driversStream;
   late TabController _tabController;
   String _searchQuery = '';
   late String _statusFilter;
@@ -36,6 +37,7 @@ class _DriverVerificationScreenState extends State<DriverVerificationScreen>
   @override
   void initState() {
     super.initState();
+    _driversStream = _adminService.getDriversStream().asBroadcastStream();
     _statusFilter = widget.initialFilter;
     _tabController = TabController(
       length: 2,
@@ -743,7 +745,7 @@ class _DriverVerificationScreenState extends State<DriverVerificationScreen>
     final borderColor = AdminTheme.border(isDark);
 
     return StreamBuilder<List<UserModel>>(
-      stream: _adminService.getDriversStream(),
+      stream: _driversStream,
       builder: (context, snapshot) {
         final allDrivers = snapshot.data ?? [];
         final isLoading =

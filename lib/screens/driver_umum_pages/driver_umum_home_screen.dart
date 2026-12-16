@@ -59,10 +59,13 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
       _isActive && _isVerified && _verificationStatus == 'approved';
   bool get _effectiveOnline => _canTakeOrders && _isWorking;
 
-  // Stream subscription
+  // Stream subscription & cached streams (hemat kuota Firestore)
   StreamSubscription? _userSub;
   StreamSubscription? _walletSub;
   StreamSubscription<DriverGpsResult>? _gpsStreamSub;
+  Stream<int>? _unreadNotifStream;
+  Stream<DriverScheduleState>? _shiftStream;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _leaderboardStream;
 
   // Lokasi perangkat real-time (GPS)
   LatLng _driverGps = MapRouteService.lastKnownDriverGps?.position ??
@@ -79,16 +82,29 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   void initState() {
     super.initState();
     _boundDriverUid = FirebaseAuth.instance.currentUser?.uid;
+    if (_boundDriverUid != null) {
+      _unreadNotifStream = NotificationService.streamUnreadCount(
+        _boundDriverUid!,
+      ).asBroadcastStream();
+      _shiftStream = DriverShiftService.streamSchedule(
+        _boundDriverUid!,
+      ).asBroadcastStream();
+    }
+    _leaderboardStream = FirebaseFirestore.instance
+        .collection('users')
+        .where('role', isEqualTo: 'driver_umum')
+        .snapshots()
+        .asBroadcastStream();
     _listenToFirebaseData();
     _initDeviceGps();
     _presenceTimer = Timer.periodic(
-      const Duration(seconds: 45),
+      const Duration(seconds: 60),
       (_) {
         if (_effectiveOnline) _syncPresence();
       },
     );
     _onlineHoursTimer = Timer.periodic(
-      const Duration(minutes: 1),
+      const Duration(minutes: 2),
       (_) {
         final uid = FirebaseAuth.instance.currentUser?.uid;
         if (uid != null && _effectiveOnline) {
@@ -98,7 +114,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     );
   }
 
-  Future<void> _syncPresence() async {
+  Future<void> _syncPresence({bool force = false}) async {
     if (!_profileLoaded) return;
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || (_boundDriverUid != null && uid != _boundDriverUid)) {
@@ -109,6 +125,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
       isOnline: _effectiveOnline,
       canTakeOrders: _canTakeOrders,
       position: _driverGps,
+      force: force,
     );
     if (_activeOrderId != null && _activeOrderId!.isNotEmpty) {
       await MapRouteService.syncDriverLocation(
@@ -224,8 +241,9 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
             _didInitialPresenceSync = true;
             _syncPresence();
             DriverShiftService.recordOnlineStateChange(user.uid, _effectiveOnline);
-          } else if (!canDrive) {
-            _syncPresence();
+          } else if (!canDrive && data['isOnline'] == true) {
+            // Hanya paksa offline sekali bila Firestore masih menandai online
+            _syncPresence(force: true);
             DriverShiftService.recordOnlineStateChange(user.uid, false);
           }
         }
@@ -265,17 +283,10 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     }
 
     setState(() => _isWorking = val);
-    await _syncPresence();
+    await _syncPresence(force: true);
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       DriverShiftService.recordOnlineStateChange(user.uid, val);
-      try {
-        await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-          'isOnline': val,
-          'lastSeenAt': DateTime.now().toIso8601String(),
-          'updatedAt': DateTime.now().toIso8601String(),
-        }, SetOptions(merge: true));
-      } catch (_) {}
     }
   }
 
@@ -613,11 +624,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
                   ),
                   const SizedBox(width: 8),
                   StreamBuilder<int>(
-                    stream: FirebaseAuth.instance.currentUser?.uid != null
-                        ? NotificationService.streamUnreadCount(
-                            FirebaseAuth.instance.currentUser!.uid,
-                          )
-                        : const Stream<int>.empty(),
+                    stream: _unreadNotifStream ?? const Stream<int>.empty(),
                     builder: (context, notifSnap) {
                       final unread = notifSnap.data ?? 0;
                       return GestureDetector(
@@ -1072,13 +1079,10 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
     final borderColor = isDark ? const Color(0xFF334110) : const Color(0xFFE2E8F0);
     final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-    final uid = FirebaseAuth.instance.currentUser?.uid;
     final now = DateTime.now();
 
     return StreamBuilder<DriverScheduleState>(
-      stream: uid != null
-          ? DriverShiftService.streamSchedule(uid)
-          : Stream.value(DriverScheduleState.defaults(now)),
+      stream: _shiftStream ?? Stream.value(DriverScheduleState.defaults(now)),
       builder: (context, snapshot) {
         final state = snapshot.data ?? DriverScheduleState.defaults(now);
         final picked = DriverShiftService.pickCurrentOrNextShift(state.shifts, now);
@@ -1284,10 +1288,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
           ],
         ),
         child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: FirebaseFirestore.instance
-              .collection('users')
-              .where('role', isEqualTo: 'driver_umum')
-              .snapshots(),
+          stream: _leaderboardStream ?? const Stream.empty(),
           builder: (context, snapshot) {
             final docs = snapshot.data?.docs ?? [];
             final ranked = docs.map((d) {
