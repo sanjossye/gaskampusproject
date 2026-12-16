@@ -1,17 +1,24 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
-import 'driver_umum_active_trip_screen.dart';
-import '../../../services/trip_service.dart';
 import '../../../services/map_route_service.dart';
+import '../../../services/ride_dispatch_service.dart';
+import '../../../services/wallet_service.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
+const Color kPrimaryDeep = Color(0xFF65A30D);
 const Color kCampusDark = Color(0xFF1D2210);
 
+/// Satu layar Navigasi Driver (Driver Umum & Driver Mahasiswa) yang simpel dan
+/// selaras dengan layar Mahasiswa:
+/// - **Atas**: Peta navigasi penuh (rute jemput -> otomatis lanjut rute antar tujuan).
+/// - **Bawah**: Kartu ringkas deskripsi penumpang & ubah status langsung
+///   (`Jemput` -> `Tiba` -> `Antar` -> `Selesai`) tersinkron real-time ke Firestore.
 class DriverUmumNavigationScreen extends StatefulWidget {
   final String orderId;
   final String passengerName;
@@ -25,21 +32,23 @@ class DriverUmumNavigationScreen extends StatefulWidget {
   final LatLng? dropoffLatLng;
   final String? passengerId;
   final bool initiallyArrived;
+  final String initialStatus;
 
   const DriverUmumNavigationScreen({
     super.key,
     this.orderId = 'order_live_01',
-    this.passengerName = 'Andi Pratama',
-    this.passengerRole = 'Mahasiswa · Fak. Teknik USU',
+    this.passengerName = 'Mahasiswa',
+    this.passengerRole = 'Mahasiswa GasKampus',
     this.fareAmount = 15000,
-    this.pickupAddress = 'Stasiun Medan',
-    this.dropoffAddress = 'Gedung C - Zona B (Fakultas Teknik USU)',
+    this.pickupAddress = 'Titik Jemput',
+    this.dropoffAddress = 'Lokasi Tujuan',
     this.paymentMethod = 'GasPay',
-    this.zone = 'Zona B',
+    this.zone = 'Kampus USU',
     this.pickupLatLng,
     this.dropoffLatLng,
     this.passengerId,
     this.initiallyArrived = false,
+    this.initialStatus = 'onPickup',
   });
 
   @override
@@ -49,7 +58,7 @@ class DriverUmumNavigationScreen extends StatefulWidget {
 
 class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     with SingleTickerProviderStateMixin {
-  final TripService _tripService = TripService();
+  final RideDispatchService _dispatch = RideDispatchService();
   final MapController _mapController = MapController();
 
   late AnimationController _pulseController;
@@ -61,31 +70,61 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       MapRouteService.defaultDriverSpawn;
   LatLng _lastRoutedGps = MapRouteService.defaultDriverSpawn;
   double _driverHeading = 0.0;
-  String _driverCurrentStreet = 'Mendeteksi jalan...';
 
   GasMapStyle _mapStyle = GasMapStyle.street;
   List<LatLng> _pickupRoutePoints = [];
-  List<LatLng> _tripPreviewPoints = [];
+  List<LatLng> _tripRoutePoints = [];
   List<LatLng> _simulationPath = [];
   int _simulationIndex = 0;
 
-  double _distanceKm = 1.4;
-  int _etaMinutes = 4;
-  bool _hasArrived = false;
+  // Status alur sederhana: 'onPickup' -> 'arrived' -> 'onTrip' -> 'completed'
+  late String _status;
+  double _distanceKm = 0.8;
+  int _etaMinutes = 3;
   bool _isLoadingRoute = true;
   bool _isMapReady = false;
   bool _isSimulating = false;
+  bool _isUpdatingStatus = false;
+  bool _completedHandled = false;
   bool _isRealDeviceGps =
       MapRouteService.lastKnownDriverGps?.isRealDeviceGps ?? false;
 
   Timer? _simulationTimer;
   StreamSubscription<DriverGpsResult>? _gpsSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _orderSub;
   DateTime _lastFirestoreSync = DateTime.fromMillisecondsSinceEpoch(0);
+
+  bool get _isOnTrip => _status == 'onTrip';
+  bool get _isArrived => _status == 'arrived';
+  bool get _isCompleted => _status == 'completed';
+  LatLng get _activeTarget => _isOnTrip ? _dropoffLatLng : _pickupLatLng;
+
+  String _normalizeStatus(String raw) {
+    switch (raw) {
+      case 'arrived':
+        return 'arrived';
+      case 'onTrip':
+      case 'on_trip':
+      case 'delivering':
+        return 'onTrip';
+      case 'completed':
+      case 'done':
+        return 'completed';
+      case 'cancelled':
+      case 'canceled':
+        return 'cancelled';
+      default:
+        return 'onPickup';
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _hasArrived = widget.initiallyArrived;
+    _status = widget.initiallyArrived
+        ? 'arrived'
+        : _normalizeStatus(widget.initialStatus);
+
     _pickupLatLng =
         widget.pickupLatLng ??
         MapRouteService.resolveCoordinate(widget.pickupAddress);
@@ -95,6 +134,11 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
           widget.dropoffAddress,
           fallbackZone: widget.zone,
         );
+
+    if (_isArrived || _isOnTrip) {
+      _driverLatLng = _pickupLatLng;
+      _lastRoutedGps = _pickupLatLng;
+    }
 
     _pulseController = AnimationController(
       vsync: this,
@@ -106,10 +150,12 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     );
 
     _initNavigationMap();
+    _listenOrderRealtime();
   }
 
   @override
   void dispose() {
+    _orderSub?.cancel();
     _simulationTimer?.cancel();
     _gpsSub?.cancel();
     _pulseController.dispose();
@@ -117,8 +163,59 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     super.dispose();
   }
 
+  void _listenOrderRealtime() {
+    if (widget.orderId.isEmpty || widget.orderId.startsWith('order_live_')) {
+      return;
+    }
+    _orderSub = FirebaseFirestore.instance
+        .collection('orders')
+        .doc(widget.orderId)
+        .snapshots()
+        .listen(
+          (snap) {
+            if (!mounted || !snap.exists) return;
+            final data = snap.data() ?? {};
+            final nextStatus = _normalizeStatus(
+              (data['status'] ?? _status).toString(),
+            );
+
+            if (nextStatus == 'cancelled') {
+              _simulationTimer?.cancel();
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Pesanan telah dibatalkan oleh penumpang.'),
+                  backgroundColor: Colors.orange,
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+              Navigator.of(context).maybePop();
+              return;
+            }
+
+            if (nextStatus != _status) {
+              setState(() => _status = nextStatus);
+              if (nextStatus == 'onTrip') {
+                _prepareTripRouteAndBounds();
+              } else if (nextStatus == 'arrived') {
+                _simulationTimer?.cancel();
+                setState(() {
+                  _isSimulating = false;
+                  _distanceKm = 0.0;
+                  _etaMinutes = 0;
+                });
+              }
+            }
+          },
+          onError: (_) {},
+        );
+  }
+
   Future<void> _initNavigationMap() async {
-    final gps = await MapRouteService.getCurrentDriverPosition();
+    final gps = await MapRouteService.getCurrentDriverPosition(
+      campusFallback: _isOnTrip || _isArrived
+          ? _pickupLatLng
+          : MapRouteService.defaultDriverSpawn,
+    );
 
     if (!mounted) return;
     setState(() {
@@ -126,64 +223,39 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       _lastRoutedGps = gps.position;
       _driverHeading = gps.heading != 0.0
           ? gps.heading
-          : MapRouteService.calculateBearingDegrees(_driverLatLng, _pickupLatLng);
+          : MapRouteService.calculateBearingDegrees(
+              gps.position,
+              _activeTarget,
+            );
       _isRealDeviceGps = gps.isRealDeviceGps;
     });
 
-    await Future.wait([
-      _loadRoutes(),
-      _updateCurrentStreet(gps.position),
-    ]);
+    await _loadRoutes();
     _startGpsListener();
-    _syncDriverLocationThrottled();
-  }
-
-  Future<void> _updateCurrentStreet(LatLng pos) async {
-    final street = await MapRouteService.reverseGeocodePosition(pos);
-    if (!mounted) return;
-    setState(() => _driverCurrentStreet = street);
-  }
-
-  Future<void> _recenterToDeviceGps() async {
-    setState(() => _isLoadingRoute = true);
-    final gps = await MapRouteService.getCurrentDriverPosition();
-    if (!mounted) return;
-
-    setState(() {
-      _isSimulating = false;
-      _driverLatLng = gps.position;
-      _lastRoutedGps = gps.position;
-      _isRealDeviceGps = gps.isRealDeviceGps;
-      _driverHeading = gps.heading != 0.0
-          ? gps.heading
-          : MapRouteService.calculateBearingDegrees(gps.position, _pickupLatLng);
-    });
-    _simulationTimer?.cancel();
-
-    await Future.wait([
-      _loadRoutes(),
-      _updateCurrentStreet(gps.position),
-    ]);
-    _fitRouteBounds();
+    _syncDriverLocationThrottled(force: true);
   }
 
   Future<void> _loadRoutes() async {
     final results = await Future.wait([
       MapRouteService.fetchRoadRoute(_driverLatLng, _pickupLatLng),
-      MapRouteService.fetchRoadRoute(_pickupLatLng, _dropoffLatLng),
+      MapRouteService.fetchRoadRoute(
+        _isOnTrip ? _driverLatLng : _pickupLatLng,
+        _dropoffLatLng,
+      ),
     ]);
 
     if (!mounted) return;
     final toPickup = results[0];
     final toDropoff = results[1];
+    final activeResult = _isOnTrip ? toDropoff : toPickup;
 
     setState(() {
       _pickupRoutePoints = toPickup.points;
-      _tripPreviewPoints = toDropoff.points;
-      _simulationPath = MapRouteService.densifyRoutePoints(toPickup.points);
+      _tripRoutePoints = toDropoff.points;
+      _simulationPath = MapRouteService.densifyRoutePoints(activeResult.points);
       _simulationIndex = 0;
-      _distanceKm = toPickup.distanceKm;
-      _etaMinutes = toPickup.durationMinutes;
+      _distanceKm = _isArrived ? 0.0 : activeResult.distanceKm;
+      _etaMinutes = _isArrived ? 0 : activeResult.durationMinutes;
       _isLoadingRoute = false;
     });
 
@@ -192,18 +264,49 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     }
   }
 
+  Future<void> _prepareTripRouteAndBounds() async {
+    _simulationTimer?.cancel();
+    setState(() {
+      _isSimulating = false;
+      _isLoadingRoute = true;
+    });
+
+    final startPos = _isRealDeviceGps ? _driverLatLng : _pickupLatLng;
+    final toDropoff = await MapRouteService.fetchRoadRoute(
+      startPos,
+      _dropoffLatLng,
+    );
+    if (!mounted) return;
+
+    setState(() {
+      _driverLatLng = startPos;
+      _driverHeading = MapRouteService.calculateBearingDegrees(
+        startPos,
+        _dropoffLatLng,
+      );
+      _tripRoutePoints = toDropoff.points;
+      _simulationPath = MapRouteService.densifyRoutePoints(toDropoff.points);
+      _simulationIndex = 0;
+      _distanceKm = toDropoff.distanceKm;
+      _etaMinutes = toDropoff.durationMinutes;
+      _isLoadingRoute = false;
+    });
+
+    _syncDriverLocationThrottled(force: true);
+    if (_isMapReady) {
+      _fitRouteBounds();
+    }
+  }
+
   void _startGpsListener() {
     _gpsSub = MapRouteService.watchDriverPosition().listen((gps) async {
-      if (!mounted || _isSimulating) return;
+      if (!mounted || _isSimulating || _isCompleted) return;
 
-      final distMeters = MapRouteService.distanceInMeters(
-        gps.position,
-        _pickupLatLng,
-      );
+      final target = _activeTarget;
+      final distMeters = MapRouteService.distanceInMeters(gps.position, target);
       final newHeading = gps.heading != 0.0
           ? gps.heading
           : MapRouteService.calculateBearingDegrees(_driverLatLng, gps.position);
-
       final movedSinceRoute = MapRouteService.distanceInMeters(
         _lastRoutedGps,
         gps.position,
@@ -213,8 +316,12 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         _driverLatLng = gps.position;
         _driverHeading = newHeading;
         _isRealDeviceGps = true;
-        _distanceKm = distMeters / 1000.0;
-        _etaMinutes = math.max(1, ((_distanceKm / 24.0) * 60.0).ceil());
+        if (!_isArrived) {
+          _distanceKm = distMeters / 1000.0;
+          _etaMinutes = _distanceKm <= 0.05
+              ? 0
+              : math.max(1, ((_distanceKm / 24.0) * 60.0).ceil());
+        }
       });
 
       _syncDriverLocationThrottled();
@@ -223,26 +330,32 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         _lastRoutedGps = gps.position;
         final route = await MapRouteService.fetchRoadRoute(
           gps.position,
-          _pickupLatLng,
+          target,
         );
         if (!mounted) return;
         setState(() {
-          _pickupRoutePoints = route.points;
+          if (_isOnTrip) {
+            _tripRoutePoints = route.points;
+          } else {
+            _pickupRoutePoints = route.points;
+          }
           _simulationPath = MapRouteService.densifyRoutePoints(route.points);
-          _distanceKm = route.distanceKm;
-          _etaMinutes = route.durationMinutes;
+          if (!_isArrived) {
+            _distanceKm = route.distanceKm;
+            _etaMinutes = route.durationMinutes;
+          }
         });
-        _updateCurrentStreet(gps.position);
       }
     });
   }
 
-  void _syncDriverLocationThrottled() {
+  void _syncDriverLocationThrottled({bool force = false}) {
     final now = DateTime.now();
-    if (now.difference(_lastFirestoreSync).inSeconds < 4) return;
+    if (!force && now.difference(_lastFirestoreSync).inSeconds < 3) return;
     _lastFirestoreSync = now;
 
-    final uid = FirebaseAuth.instance.currentUser?.uid ?? 'driveru_demo';
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
     MapRouteService.syncDriverLocation(
       driverId: uid,
       position: _driverLatLng,
@@ -256,6 +369,24 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       _simulationTimer?.cancel();
       setState(() => _isSimulating = false);
       return;
+    }
+
+    if (_isArrived) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Tekan "Mulai Antar ke Tujuan" terlebih dahulu untuk lanjut mengantar.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    final basePoints = _isOnTrip ? _tripRoutePoints : _pickupRoutePoints;
+    if (_simulationPath.length < 2 && basePoints.length >= 2) {
+      _simulationPath = MapRouteService.densifyRoutePoints(basePoints);
+      _simulationIndex = 0;
     }
 
     if (_simulationPath.length < 2) {
@@ -272,7 +403,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     setState(() => _isSimulating = true);
 
     _simulationTimer?.cancel();
-    _simulationTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+    _simulationTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
       if (!mounted) return;
       if (_simulationIndex >= _simulationPath.length - 1) {
         _simulationTimer?.cancel();
@@ -282,9 +413,13 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
           _etaMinutes = 0;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Simulasi motor telah sampai di titik jemput!'),
-            backgroundColor: Colors.green,
+          SnackBar(
+            content: Text(
+              _isOnTrip
+                  ? 'Motor telah tiba di tujuan! Tekan tombol Selesai di bawah.'
+                  : 'Motor telah tiba di titik jemput! Ubah status ke Sudah Sampai.',
+            ),
+            backgroundColor: const Color(0xFF16A34A),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -294,8 +429,10 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       final current = _simulationPath[_simulationIndex];
       final next = _simulationPath[_simulationIndex + 1];
       final bearing = MapRouteService.calculateBearingDegrees(current, next);
-      final remainingMeters =
-          MapRouteService.distanceInMeters(next, _pickupLatLng);
+      final remainingMeters = MapRouteService.distanceInMeters(
+        next,
+        _activeTarget,
+      );
       final remainingKm = math.max(0.0, remainingMeters / 1000.0);
       final remainingEta = remainingKm <= 0.05
           ? 0
@@ -310,8 +447,10 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       });
 
       if (_isMapReady) {
-        final targetZoom = math.max(_mapController.camera.zoom, 15.2);
-        _mapController.move(next, targetZoom);
+        try {
+          final targetZoom = math.max(_mapController.camera.zoom, 15.2);
+          _mapController.move(next, targetZoom);
+        } catch (_) {}
       }
       _syncDriverLocationThrottled();
     });
@@ -322,21 +461,22 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_isMapReady) return;
       try {
+        final routePts = _isOnTrip ? _tripRoutePoints : _pickupRoutePoints;
         final allPoints = <LatLng>[
           _driverLatLng,
           _pickupLatLng,
-          ..._pickupRoutePoints,
+          if (_isOnTrip || _isArrived) _dropoffLatLng,
+          ...routePts,
         ];
         if (allPoints.length < 2) {
-          _mapController.move(_driverLatLng, 15.0);
+          _mapController.move(_driverLatLng, 15.2);
           return;
         }
-
         final bounds = LatLngBounds.fromPoints(allPoints);
         _mapController.fitCamera(
           CameraFit.bounds(
             bounds: bounds,
-            padding: const EdgeInsets.fromLTRB(48, 100, 64, 260),
+            padding: const EdgeInsets.fromLTRB(48, 100, 64, 300),
             maxZoom: 16.5,
           ),
         );
@@ -348,273 +488,561 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     const styles = GasMapStyle.values;
     final nextIdx = (styles.indexOf(_mapStyle) + 1) % styles.length;
     setState(() => _mapStyle = styles[nextIdx]);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Tema peta: ${styles[nextIdx].label}'),
-        duration: const Duration(seconds: 1),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
   }
 
   Future<void> _openGoogleMaps() async {
     final launched = await MapRouteService.openGoogleMapsNavigation(
       origin: _driverLatLng,
-      destination: _pickupLatLng,
+      destination: _activeTarget,
     );
-    if (!mounted) return;
-    if (!launched) {
+    if (!mounted || launched) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Tidak dapat membuka Google Maps eksternal.'),
+        backgroundColor: Colors.orange,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _updateStatus(String targetStatus) async {
+    if (_isUpdatingStatus || _completedHandled) return;
+    if (targetStatus == _status) return;
+
+    setState(() => _isUpdatingStatus = true);
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+      final isRealOrder =
+          widget.orderId.isNotEmpty && !widget.orderId.startsWith('order_live_');
+
+      if (targetStatus == 'onPickup') {
+        if (isRealOrder) {
+          await FirebaseFirestore.instance
+              .collection('orders')
+              .doc(widget.orderId)
+              .set({
+                'status': 'onPickup',
+                'updatedAt': DateTime.now().toIso8601String(),
+              }, SetOptions(merge: true));
+        }
+        if (!mounted) return;
+        setState(() => _status = 'onPickup');
+        await _loadRoutes();
+      } else if (targetStatus == 'arrived') {
+        _simulationTimer?.cancel();
+        if (isRealOrder) {
+          await _dispatch.markArrivedAtPickup(widget.orderId);
+        }
+        if (!mounted) return;
+        setState(() {
+          _isSimulating = false;
+          _status = 'arrived';
+          _driverLatLng = _pickupLatLng;
+          _distanceKm = 0.0;
+          _etaMinutes = 0;
+        });
+        _syncDriverLocationThrottled(force: true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Status diperbarui: Sudah tiba di titik jemput.',
+            ),
+            backgroundColor: Color(0xFF16A34A),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } else if (targetStatus == 'onTrip') {
+        _simulationTimer?.cancel();
+        if (isRealOrder) {
+          await _dispatch.startRideToDestination(widget.orderId);
+        }
+        if (!mounted) return;
+        setState(() => _status = 'onTrip');
+        await _prepareTripRouteAndBounds();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Status diperbarui: Sedang mengantar penumpang ke tujuan.',
+            ),
+            backgroundColor: Color(0xFF16A34A),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } else if (targetStatus == 'completed') {
+        _simulationTimer?.cancel();
+        DriverSettlement settlement;
+        if (isRealOrder && uid.isNotEmpty) {
+          settlement = await _dispatch.completeRideOrder(
+            orderId: widget.orderId,
+            driverId: uid,
+          );
+        } else {
+          settlement = WalletService.calculateDriverSettlement(
+            fareAmount: widget.fareAmount,
+            driverRole: 'driver_umum',
+            paymentMethod: widget.paymentMethod,
+          );
+        }
+        if (!mounted) return;
+        _completedHandled = true;
+        setState(() {
+          _isSimulating = false;
+          _status = 'completed';
+          _driverLatLng = _dropoffLatLng;
+          _distanceKm = 0.0;
+          _etaMinutes = 0;
+        });
+        await _showTripCompletedDialog(settlement);
+      }
+    } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            'Tidak dapat membuka Google Maps eksternal untuk: ${widget.pickupAddress}',
-          ),
-          backgroundColor: Colors.orange,
+          content: Text('Gagal memperbarui status: $e'),
+          backgroundColor: Colors.redAccent,
           behavior: SnackBarBehavior.floating,
         ),
       );
+    } finally {
+      if (mounted) setState(() => _isUpdatingStatus = false);
     }
+  }
+
+  Future<void> _showTripCompletedDialog(DriverSettlement settlement) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF1A2210) : Colors.white;
+    final tp = isDark ? Colors.white : const Color(0xFF0F172A);
+    final ts = isDark ? Colors.white70 : const Color(0xFF64748B);
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => Dialog(
+        backgroundColor: bg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF16A34A).withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.check_circle_rounded,
+                  color: Color(0xFF16A34A),
+                  size: 44,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'Perjalanan Selesai!',
+                style: TextStyle(
+                  color: tp,
+                  fontSize: 19,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${widget.passengerName} telah diantar ke ${widget.dropoffAddress}',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: ts, fontSize: 12.5, height: 1.4),
+              ),
+              const SizedBox(height: 16),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF232C16)
+                      : const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  children: [
+                    Text(
+                      settlement.isCash
+                          ? 'TERIMA TUNAI DARI PENUMPANG'
+                          : 'PENDAPATAN BERSIH MASUK GASPAY',
+                      style: TextStyle(
+                        color: ts,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      settlement.isCash
+                          ? 'Rp ${WalletService.formatRupiah(settlement.fareAmount)}'
+                          : '+Rp ${WalletService.formatRupiah(settlement.netEarnings)}',
+                      style: const TextStyle(
+                        color: Color(0xFF16A34A),
+                        fontSize: 22,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      settlement.isCash
+                          ? 'Komisi platform Rp ${WalletService.formatRupiah(settlement.commission)} dipotong dari saldo GasPay'
+                          : 'Metode ${widget.paymentMethod} · Komisi Rp ${WalletService.formatRupiah(settlement.commission)}',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: ts, fontSize: 11.5),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kPrimary,
+                    foregroundColor: const Color(0xFF0A0F02),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                  child: const Text(
+                    'Selesai & Kembali ke Beranda',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (mounted) {
+      Navigator.of(context).maybePop();
+    }
+  }
+
+  String get _topPillLabel {
+    switch (_status) {
+      case 'arrived':
+        return 'Sudah Tiba di Titik Jemput';
+      case 'onTrip':
+        return 'Mengantar · ${_distanceKm.toStringAsFixed(1)} km';
+      case 'completed':
+        return 'Perjalanan Selesai';
+      default:
+        return 'Menjemput · ${_distanceKm.toStringAsFixed(1)} km';
+    }
+  }
+
+  String get _statusHeadline {
+    switch (_status) {
+      case 'arrived':
+        return 'Sudah Tiba di Titik Jemput';
+      case 'onTrip':
+        return 'Sedang Mengantar ke Tujuan';
+      case 'completed':
+        return 'Perjalanan Selesai';
+      default:
+        return 'Menuju Lokasi Jemput';
+    }
+  }
+
+  String get _primaryActionLabel {
+    switch (_status) {
+      case 'arrived':
+        return 'Mulai Antar ke Tujuan';
+      case 'onTrip':
+        return 'Selesai · Sudah Sampai Tujuan';
+      case 'completed':
+        return 'Kembali ke Beranda';
+      default:
+        return 'Saya Sudah Sampai di Titik Jemput';
+    }
+  }
+
+  String get _nextPrimaryStatus {
+    switch (_status) {
+      case 'arrived':
+        return 'onTrip';
+      case 'onTrip':
+        return 'completed';
+      default:
+        return 'arrived';
+    }
+  }
+
+  List<LatLng> get _activePolyline {
+    if (_isSimulating && _simulationPath.length >= 2 && _simulationIndex > 0) {
+      return _simulationPath.sublist(
+        math.min(_simulationIndex, _simulationPath.length - 1),
+      );
+    }
+    if (_isOnTrip || _isArrived) {
+      return _tripRoutePoints.length >= 2
+          ? _tripRoutePoints
+          : [_pickupLatLng, _dropoffLatLng];
+    }
+    return _pickupRoutePoints.length >= 2
+        ? _pickupRoutePoints
+        : [_driverLatLng, _pickupLatLng];
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF181E10) : Colors.white;
+    final tp = isDark ? Colors.white : const Color(0xFF0F172A);
+    final ts = isDark ? Colors.white70 : const Color(0xFF64748B);
+
     SystemChrome.setSystemUIOverlayStyle(
       _mapStyle == GasMapStyle.street
           ? SystemUiOverlayStyle.dark
           : SystemUiOverlayStyle.light,
     );
 
-    final remainingRoute = _isSimulating && _simulationIndex > 0
-        ? _simulationPath.sublist(
-            math.min(_simulationIndex, _simulationPath.length - 1),
-          )
-        : _pickupRoutePoints;
+    final activeLine = _activePolyline;
 
     return Scaffold(
-      backgroundColor: kCampusDark,
+      backgroundColor: isDark ? kCampusDark : const Color(0xFFF7F8F5),
       body: SizedBox.expand(
         child: Stack(
           fit: StackFit.expand,
           children: [
-          // 1. Peta Asli Interaktif (OpenStreetMap / CartoDB / Esri)
-          Positioned.fill(
-            child: GasKampusLiveMap(
-              mapController: _mapController,
-              mapStyle: _mapStyle,
-              initialCenter: _pickupLatLng,
-              initialZoom: 14.8,
-              onMapReady: () {
-                _isMapReady = true;
-                _fitRouteBounds();
-              },
-              polylines: [
-                if (_tripPreviewPoints.length >= 2)
-                  Polyline(
-                    points: _tripPreviewPoints,
-                    color: Colors.blueGrey.withValues(alpha: 0.7),
-                    strokeWidth: 4.0,
-                    pattern: StrokePattern.dashed(segments: const [10, 7]),
+            // 1. ATAS / FULL: Peta Navigasi Live (sama persis seperti Mahasiswa)
+            Positioned.fill(
+              child: GasKampusLiveMap(
+                mapController: _mapController,
+                mapStyle: _mapStyle,
+                initialCenter: _isOnTrip ? _dropoffLatLng : _pickupLatLng,
+                initialZoom: 15.0,
+                onMapReady: () {
+                  _isMapReady = true;
+                  _fitRouteBounds();
+                },
+                polylines: [
+                  if (!_isOnTrip && _tripRoutePoints.length >= 2)
+                    Polyline(
+                      points: _tripRoutePoints,
+                      color: Colors.blueGrey.withValues(alpha: 0.45),
+                      strokeWidth: 4.0,
+                    ),
+                  if (activeLine.length >= 2)
+                    Polyline(
+                      points: activeLine,
+                      color: kPrimary,
+                      strokeWidth: 6.0,
+                      borderStrokeWidth: 2.0,
+                      borderColor: kCampusDark,
+                    ),
+                ],
+                markers: [
+                  MapRouteService.buildPlacePinMarker(
+                    point: _pickupLatLng,
+                    label: 'Jemput',
+                    color: const Color(0xFF16A34A),
+                    icon: Icons.person_pin_circle_rounded,
                   ),
-                if (remainingRoute.length >= 2)
-                  Polyline(
-                    points: remainingRoute,
-                    color: kPrimary,
-                    strokeWidth: 6.5,
-                    borderStrokeWidth: 2.2,
-                    borderColor: kCampusDark,
+                  MapRouteService.buildPlacePinMarker(
+                    point: _dropoffLatLng,
+                    label: 'Tujuan',
+                    color: Colors.redAccent,
+                    icon: Icons.flag_rounded,
                   ),
-              ],
-              markers: [
-                MapRouteService.buildPlacePinMarker(
-                  point: _dropoffLatLng,
-                  label: 'Tujuan · ${widget.zone}',
-                  color: Colors.deepOrange,
-                  icon: Icons.flag_rounded,
-                ),
-                MapRouteService.buildPlacePinMarker(
-                  point: _pickupLatLng,
-                  label: 'Jemput Penumpang',
-                  color: const Color(0xFF16A34A),
-                  icon: Icons.person_pin_circle_rounded,
-                ),
-                MapRouteService.buildDriverMotorMarker(
-                  point: _driverLatLng,
-                  headingDegrees: _driverHeading,
-                  pulseAnimation: _pulseAnimation,
-                ),
-              ],
+                  MapRouteService.buildDriverMotorMarker(
+                    point: _driverLatLng,
+                    headingDegrees: _driverHeading,
+                    pulseAnimation: _pulseAnimation,
+                  ),
+                ],
+              ),
             ),
-          ),
 
-          // 2. Top Navigation Bar
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        _buildTopNavButton(
-                          icon: Icons.arrow_back,
-                          onTap: () => Navigator.pop(context),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Center(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.95),
-                                borderRadius: BorderRadius.circular(24),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Colors.black26,
-                                    blurRadius: 8,
-                                    offset: Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    _hasArrived
-                                        ? Icons.check_circle
-                                        : Icons.navigation,
-                                    color: _hasArrived
-                                        ? Colors.green
-                                        : Colors.blueAccent,
-                                    size: 16,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      _hasArrived
-                                          ? 'Sampai di Titik Jemput'
-                                          : 'Menjemput · ${_distanceKm.toStringAsFixed(1)} km',
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.black87,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+            // 2. Top Bar (Tombol Kembali + Pill Status + Tombol Google Maps)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          _buildTopNavButton(
+                            icon: Icons.arrow_back_rounded,
+                            isDark: isDark,
+                            onTap: () => Navigator.of(context).maybePop(),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Center(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: cardBg.withValues(alpha: 0.96),
+                                  borderRadius: BorderRadius.circular(99),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Colors.black26,
+                                      blurRadius: 8,
+                                      offset: Offset(0, 2),
                                     ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
+                                  ],
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _isArrived || _isCompleted
+                                          ? Icons.check_circle_rounded
+                                          : Icons.navigation_rounded,
+                                      color: _isArrived || _isCompleted
+                                          ? const Color(0xFF16A34A)
+                                          : kPrimaryDeep,
+                                      size: 16,
                                     ),
-                                    decoration: BoxDecoration(
-                                      color: _isRealDeviceGps
-                                          ? Colors.green.withValues(alpha: 0.15)
-                                          : kPrimary.withValues(alpha: 0.3),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: Text(
-                                      _isRealDeviceGps ? 'GPS' : 'LIVE',
-                                      style: const TextStyle(
-                                        fontSize: 9,
-                                        fontWeight: FontWeight.w900,
-                                        color: kCampusDark,
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        _topPillLabel,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: tp,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        _buildTopNavButton(
-                          icon: Icons.directions_rounded,
-                          onTap: _openGoogleMaps,
-                        ),
-                      ],
-                    ),
-                    if (_isLoadingRoute)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: const LinearProgressIndicator(
-                            minHeight: 3,
-                            color: kPrimary,
-                            backgroundColor: Colors.black26,
+                          const SizedBox(width: 8),
+                          _buildTopNavButton(
+                            icon: Icons.directions_rounded,
+                            isDark: isDark,
+                            onTap: _openGoogleMaps,
+                          ),
+                        ],
+                      ),
+                      if (_isLoadingRoute)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: const LinearProgressIndicator(
+                              minHeight: 3,
+                              color: kPrimary,
+                              backgroundColor: Colors.black26,
+                            ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
 
-          // 3. Kontrol Mengambang + Bottom Sheet Info Card
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 16, bottom: 12),
-                  child: GasKampusMapControls(
-                    currentStyle: _mapStyle,
-                    isSimulating: _isSimulating,
-                    onToggleSimulation: _toggleSimulation,
-                    onCycleStyle: _cycleMapStyle,
-                    onFitRoute: _recenterToDeviceGps,
-                    onZoomIn: () {
-                      if (!_isMapReady) return;
-                      _mapController.move(
-                        _mapController.camera.center,
-                        math.min(19.0, _mapController.camera.zoom + 1.0),
-                      );
-                    },
-                    onZoomOut: () {
-                      if (!_isMapReady) return;
-                      _mapController.move(
-                        _mapController.camera.center,
-                        math.max(11.0, _mapController.camera.zoom - 1.0),
-                      );
-                    },
+            // 3. BAWAH: Kontrol Peta + Kartu Status & Kontrol Simpel
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 16, bottom: 10),
+                    child: GasKampusMapControls(
+                      currentStyle: _mapStyle,
+                      isSimulating: _isSimulating,
+                      onToggleSimulation: _toggleSimulation,
+                      onCycleStyle: _cycleMapStyle,
+                      onFitRoute: _fitRouteBounds,
+                      onZoomIn: () {
+                        if (!_isMapReady) return;
+                        try {
+                          _mapController.move(
+                            _mapController.camera.center,
+                            math.min(19.0, _mapController.camera.zoom + 1.0),
+                          );
+                        } catch (_) {}
+                      },
+                      onZoomOut: () {
+                        if (!_isMapReady) return;
+                        try {
+                          _mapController.move(
+                            _mapController.camera.center,
+                            math.max(11.0, _mapController.camera.zoom - 1.0),
+                          );
+                        } catch (_) {}
+                      },
+                    ),
                   ),
-                ),
-                _buildBottomInfoCard(context),
-              ],
+                  _buildBottomStatusSheet(
+                    isDark: isDark,
+                    cardBg: cardBg,
+                    tp: tp,
+                    ts: ts,
+                  ),
+                ],
+              ),
             ),
-          ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildBottomInfoCard(BuildContext context) {
+  Widget _buildBottomStatusSheet({
+    required bool isDark,
+    required Color cardBg,
+    required Color tp,
+    required Color ts,
+  }) {
+    final stepIndex = switch (_status) {
+      'onPickup' => 0,
+      'arrived' => 1,
+      'onTrip' => 2,
+      'completed' => 3,
+      _ => 0,
+    };
+
     return Container(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        12,
+        20,
+        MediaQuery.of(context).padding.bottom + 20,
+      ),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black12,
-            blurRadius: 15,
-            offset: Offset(0, -2),
+            color: Colors.black.withValues(alpha: 0.14),
+            blurRadius: 24,
+            offset: const Offset(0, -6),
           ),
         ],
       ),
@@ -624,278 +1052,235 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         children: [
           Center(
             child: Container(
-              width: 36,
-              height: 4,
+              width: 44,
+              height: 5,
               decoration: BoxDecoration(
-                color: Colors.grey[300],
-                borderRadius: BorderRadius.circular(2),
+                color: isDark ? Colors.white24 : Colors.black12,
+                borderRadius: BorderRadius.circular(99),
               ),
             ),
           ),
           const SizedBox(height: 14),
 
-          // Route details
+          // Status Header + ETA chip (persis gaya kartu Mahasiswa)
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: kPrimary.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: const Icon(
-                  Icons.turn_right,
-                  color: Colors.black87,
-                  size: 26,
-                ),
-              ),
-              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        const Text(
-                          'Titik Jemput Mahasiswa',
-                          style: TextStyle(
-                            color: Colors.grey,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            '· ${_distanceKm.toStringAsFixed(1)} km',
-                            style: const TextStyle(
-                              color: Colors.blueAccent,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
                     Text(
-                      widget.pickupAddress,
-                      style: const TextStyle(
-                        fontSize: 15,
+                      _statusHeadline,
+                      style: TextStyle(
+                        color: tp,
+                        fontSize: 16.5,
                         fontWeight: FontWeight.bold,
-                        color: Colors.black,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      'Posisi Anda: $_driverCurrentStreet',
-                      style: const TextStyle(
-                        color: Colors.teal,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Tujuan: ${widget.dropoffAddress} (${widget.zone})',
-                      style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                      _isOnTrip
+                          ? 'Tujuan: ${widget.dropoffAddress}'
+                          : 'Jemput: ${widget.pickupAddress}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: ts,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    _hasArrived || _etaMinutes == 0
-                        ? 'Sampai'
-                        : '$_etaMinutes min',
-                    style: const TextStyle(
-                      color: Colors.green,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
-                    ),
+              const SizedBox(width: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: kPrimary.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Text(
+                  _isArrived || _etaMinutes == 0
+                      ? 'Tiba'
+                      : '$_etaMinutes Menit',
+                  style: TextStyle(
+                    color: tp,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.bold,
                   ),
-                  const Text(
-                    'ESTIMASI',
-                    style: TextStyle(
-                      color: Colors.grey,
-                      fontSize: 9,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ],
           ),
 
-          const Divider(height: 22),
+          const SizedBox(height: 12),
 
-          // Passenger Info & Chat/Call/GMaps
+          // Stepper Status yang bisa langsung diklik Driver
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color: kPrimary.withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.person,
-                        color: Colors.black87,
-                        size: 22,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.passengerName,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.black,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          Text(
-                            '${widget.passengerRole} · ${widget.paymentMethod}',
-                            style: const TextStyle(
-                              color: Colors.grey,
-                              fontSize: 11.5,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+              _buildStatusChip(
+                label: '1. Jemput',
+                statusKey: 'onPickup',
+                index: 0,
+                currentIndex: stepIndex,
+                isDark: isDark,
+                tp: tp,
+                ts: ts,
               ),
-              const SizedBox(width: 8),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildCircleAction(
-                    icon: Icons.near_me_outlined,
-                    onTap: _openGoogleMaps,
-                  ),
-                  const SizedBox(width: 6),
-                  _buildCircleAction(
-                    icon: Icons.chat_bubble_outline,
-                    onTap: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Membuka chat dengan mahasiswa...'),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 6),
-                  _buildCircleAction(
-                    icon: Icons.phone_outlined,
-                    onTap: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Menghubungi telepon penumpang...'),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
-                    },
-                  ),
-                ],
+              const SizedBox(width: 6),
+              _buildStatusChip(
+                label: '2. Tiba',
+                statusKey: 'arrived',
+                index: 1,
+                currentIndex: stepIndex,
+                isDark: isDark,
+                tp: tp,
+                ts: ts,
+              ),
+              const SizedBox(width: 6),
+              _buildStatusChip(
+                label: '3. Antar',
+                statusKey: 'onTrip',
+                index: 2,
+                currentIndex: stepIndex,
+                isDark: isDark,
+                tp: tp,
+                ts: ts,
+              ),
+              const SizedBox(width: 6),
+              _buildStatusChip(
+                label: '4. Selesai',
+                statusKey: 'completed',
+                index: 3,
+                currentIndex: stepIndex,
+                isDark: isDark,
+                tp: tp,
+                ts: ts,
               ),
             ],
           ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
 
-          // Action Button
+          // Kartu Ringkas Penumpang & Rute (simpel seperti Mahasiswa)
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? const Color(0xFF232A18)
+                  : const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: kPrimary.withValues(alpha: 0.22),
+                  ),
+                  child: const Icon(
+                    Icons.person_rounded,
+                    color: Color(0xFF0F172A),
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.passengerName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tp,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${widget.paymentMethod} · Rp ${WalletService.formatRupiah(widget.fareAmount)}',
+                        style: TextStyle(
+                          color: ts,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                InkWell(
+                  onTap: _openGoogleMaps,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF16A34A).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.directions_rounded,
+                      color: Color(0xFF16A34A),
+                      size: 20,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // 1 Tombol Utama Ubah Status
           SizedBox(
             width: double.infinity,
-            height: 50,
+            height: 48,
             child: ElevatedButton(
+              onPressed: _isUpdatingStatus
+                  ? null
+                  : () {
+                      if (_isCompleted) {
+                        Navigator.of(context).maybePop();
+                      } else {
+                        _updateStatus(_nextPrimaryStatus);
+                      }
+                    },
               style: ElevatedButton.styleFrom(
-                backgroundColor: kPrimary,
-                foregroundColor: Colors.black,
-                elevation: 2,
+                backgroundColor: _isOnTrip
+                    ? const Color(0xFF16A34A)
+                    : kPrimary,
+                foregroundColor: _isOnTrip
+                    ? Colors.white
+                    : const Color(0xFF0A0F02),
+                elevation: 0,
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(99),
                 ),
               ),
-              onPressed: () async {
-                if (!_hasArrived) {
-                  await _tripService.updateTripStatus(
-                    orderId: widget.orderId,
-                    status: 'arrived',
-                  );
-                  if (!context.mounted) return;
-                  setState(() => _hasArrived = true);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Status: Driver sudah sampai di titik jemput (notifikasi dikirim ke mahasiswa).',
+              child: _isUpdatingStatus
+                  ? SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: _isOnTrip ? Colors.white : Colors.black,
                       ),
-                      backgroundColor: Colors.green,
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
-                } else {
-                  _simulationTimer?.cancel();
-                  await _tripService.updateTripStatus(
-                    orderId: widget.orderId,
-                    status: 'onTrip',
-                  );
-                  if (!context.mounted) return;
-                  Navigator.pushReplacement(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => DriverUmumActiveTripScreen(
-                        orderId: widget.orderId,
-                        passengerName: widget.passengerName,
-                        passengerRole: widget.passengerRole,
-                        fareAmount: widget.fareAmount,
-                        pickupAddress: widget.pickupAddress,
-                        dropoffAddress: widget.dropoffAddress,
-                        paymentMethod: widget.paymentMethod,
-                        zone: widget.zone,
-                        pickupLatLng: _pickupLatLng,
-                        dropoffLatLng: _dropoffLatLng,
-                        passengerId: widget.passengerId,
+                    )
+                  : Text(
+                      _primaryActionLabel,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
-                  );
-                }
-              },
-              child: Text(
-                _hasArrived
-                    ? 'Konfirmasi Penumpang Naik & Mulai Perjalanan'
-                    : 'Saya Sudah Sampai di Titik Jemput',
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
             ),
           ),
         ],
@@ -903,46 +1288,82 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     );
   }
 
-  Widget _buildTopNavButton({
-    required IconData icon,
-    required VoidCallback onTap,
+  Widget _buildStatusChip({
+    required String label,
+    required String statusKey,
+    required int index,
+    required int currentIndex,
+    required bool isDark,
+    required Color tp,
+    required Color ts,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(24),
-      child: Container(
-        padding: const EdgeInsets.all(11),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.95),
-          shape: BoxShape.circle,
-          boxShadow: const [
-            BoxShadow(
-              color: Colors.black26,
-              blurRadius: 8,
-              offset: Offset(0, 2),
+    final isActive = index == currentIndex;
+    final isPassed = index < currentIndex;
+    final bgColor = isActive
+        ? kPrimary
+        : (isPassed
+            ? kPrimary.withValues(alpha: 0.22)
+            : (isDark ? const Color(0xFF232A18) : const Color(0xFFF1F5F9)));
+    final textColor = isActive
+        ? const Color(0xFF0A0F02)
+        : (isPassed ? tp : ts);
+
+    return Expanded(
+      child: InkWell(
+        onTap: _isUpdatingStatus || _isCompleted
+            ? null
+            : () => _updateStatus(statusKey),
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isActive
+                  ? const Color(0xFF0A0F02).withValues(alpha: 0.25)
+                  : Colors.transparent,
             ),
-          ],
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: textColor,
+              fontSize: 10.5,
+              fontWeight: isActive || isPassed
+                  ? FontWeight.w800
+                  : FontWeight.w600,
+            ),
+          ),
         ),
-        child: Icon(icon, color: Colors.black87, size: 21),
       ),
     );
   }
 
-  Widget _buildCircleAction({
+  Widget _buildTopNavButton({
     required IconData icon,
+    required bool isDark,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
-      child: Container(
-        padding: const EdgeInsets.all(9),
-        decoration: BoxDecoration(
-          color: Colors.grey[100],
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.grey[300]!),
+    return Material(
+      color: isDark ? const Color(0xFF181E10) : Colors.white,
+      shape: const CircleBorder(),
+      elevation: 3,
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: SizedBox(
+          width: 42,
+          height: 42,
+          child: Icon(
+            icon,
+            color: isDark ? Colors.white : const Color(0xFF0F172A),
+            size: 21,
+          ),
         ),
-        child: Icon(icon, color: Colors.black87, size: 17),
       ),
     );
   }

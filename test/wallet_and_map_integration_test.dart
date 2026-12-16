@@ -96,24 +96,14 @@ void main() {
     });
   });
 
-  group('GasMapStyle CORS-safe tiles for Flutter Web', () {
-    test('all map styles avoid non-CORS Google tile endpoints', () {
+  group('GasMapStyle Google Maps tile URLs', () {
+    test('all map styles use Google Maps tile templates', () {
       for (final style in GasMapStyle.values) {
         final url = style.urlTemplate;
-        expect(url, startsWith('https://'));
-        expect(url.contains('google.com'), isFalse);
+        expect(url, startsWith('https://mt1.google.com/vt/lyrs='));
         expect(url.contains('{z}'), isTrue);
         expect(url.contains('{x}'), isTrue);
         expect(url.contains('{y}'), isTrue);
-      }
-    });
-
-    test('fallback tile URL points to HTTPS OpenStreetMap', () {
-      for (final style in GasMapStyle.values) {
-        expect(
-          style.fallbackUrlTemplate,
-          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-        );
       }
     });
   });

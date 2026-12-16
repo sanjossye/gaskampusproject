@@ -14,29 +14,23 @@ import 'package:gas_kampusapp/services/zone_service.dart';
 
 enum GasMapStyle {
   street('Jalan', Icons.map_outlined),
-  dark('Gelap', Icons.dark_mode_outlined),
+  dark('Terrain', Icons.terrain_outlined),
   satellite('Satelit', Icons.satellite_alt_outlined);
 
   final String label;
   final IconData icon;
   const GasMapStyle(this.label, this.icon);
 
-  /// Gunakan tile server dengan header CORS (`Access-Control-Allow-Origin: *`)
-  /// agar peta tampil tajam dan lancar di Chrome Web (CanvasKit) maupun Android/iOS.
   String get urlTemplate {
     switch (this) {
       case GasMapStyle.street:
-        return 'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
+        return 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
       case GasMapStyle.dark:
-        return 'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
+        return 'https://mt1.google.com/vt/lyrs=p&x={x}&y={y}&z={z}';
       case GasMapStyle.satellite:
-        return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+        return 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}';
     }
   }
-
-  /// Fallback tile OpenStreetMap resmi (CORS-enabled) jika server utama lambat/gagal.
-  String get fallbackUrlTemplate =>
-      'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 }
 
 // ── Value objects dikembalikan oleh MapRouteService ──────────────────────────
@@ -857,10 +851,7 @@ class _GasKampusLiveMapState extends State<GasKampusLiveMap> {
   @override
   void initState() {
     super.initState();
-    _tileProvider = NetworkTileProvider(
-      headers: kIsWeb ? const {} : const {'User-Agent': 'com.gaskampus.app'},
-      silenceExceptions: true,
-    );
+    _tileProvider = NetworkTileProvider(silenceExceptions: true);
     if (kDebugMode && kEnableZoneDebugOverlay) {
       _loadDebugZones();
     }
@@ -953,9 +944,6 @@ class _GasKampusLiveMapState extends State<GasKampusLiveMap> {
         initialZoom: widget.initialZoom,
         minZoom: 11.0,
         maxZoom: 19.0,
-        backgroundColor: widget.mapStyle == GasMapStyle.dark
-            ? const Color(0xFF141B0D)
-            : const Color(0xFFE9EFE2),
         onMapReady: widget.onMapReady,
         onTap: (widget.onTap != null || (kDebugMode && kEnableZoneDebugOverlay))
             ? (tapPos, point) {
@@ -969,7 +957,6 @@ class _GasKampusLiveMapState extends State<GasKampusLiveMap> {
       children: [
         TileLayer(
           urlTemplate: widget.mapStyle.urlTemplate,
-          fallbackUrl: widget.mapStyle.fallbackUrlTemplate,
           tileProvider: _tileProvider,
           userAgentPackageName: 'com.gaskampus.app',
           maxNativeZoom: 19,

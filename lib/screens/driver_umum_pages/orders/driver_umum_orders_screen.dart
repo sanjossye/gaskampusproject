@@ -456,6 +456,12 @@ class _DriverUmumOrdersScreenState extends State<DriverUmumOrdersScreen>
                 height: 50,
                 child: ElevatedButton(
                   onPressed: () {
+                    final pickupLat = (order['pickupLat'] as num?)?.toDouble();
+                    final pickupLng = (order['pickupLng'] as num?)?.toDouble();
+                    final destLat = (order['destLat'] as num?)?.toDouble();
+                    final destLng = (order['destLng'] as num?)?.toDouble();
+                    final currentStatus =
+                        (order['status'] ?? 'onPickup').toString();
                     Navigator.push(
                       context,
                       MaterialPageRoute(
@@ -471,6 +477,15 @@ class _DriverUmumOrdersScreenState extends State<DriverUmumOrdersScreen>
                           paymentMethod:
                               (order['paymentMethod'] ?? 'GasPay').toString(),
                           zone: zone,
+                          pickupLatLng: (pickupLat != null && pickupLng != null)
+                              ? LatLng(pickupLat, pickupLng)
+                              : null,
+                          dropoffLatLng: (destLat != null && destLng != null)
+                              ? LatLng(destLat, destLng)
+                              : null,
+                          passengerId: (order['passengerId'] ?? '').toString(),
+                          initiallyArrived: currentStatus == 'arrived',
+                          initialStatus: currentStatus,
                         ),
                       ),
                     );
