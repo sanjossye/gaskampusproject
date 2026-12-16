@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "310241410391",
-    "project_id": "gas-kampus",
-    "storage_bucket": "gas-kampus.firebasestorage.app"
+    "project_number": "133243423346",
+    "project_id": "gas-kampus-fc4ab",
+    "storage_bucket": "gas-kampus-fc4ab.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:310241410391:android:300467c3b9203b3acd9212",
+        "mobilesdk_app_id": "1:133243423346:android:4dd88251819d8d7ab290eb",
         "android_client_info": {
           "package_name": "com.example.gas_kampusapp"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyBMmXHk6zB7C-ETxCA4cjWmBFFHEcDLmCc"
+          "current_key": "AIzaSyDiymYkWQVPT804KPlAdHf8R7C-HUIE3ZI"
         }
       ],
       "services": {

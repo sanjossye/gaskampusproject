@@ -41,48 +41,46 @@ class DefaultFirebaseOptions {
   }
 
   static const FirebaseOptions web = FirebaseOptions(
-    apiKey: 'AIzaSyDaGcYEvkJUDzg5fAeb7JBeg7vulF_K53M',
-    appId: '1:310241410391:web:1a742837ac3a6089cd9212',
-    messagingSenderId: '310241410391',
-    projectId: 'gas-kampus',
-    authDomain: 'gas-kampus.firebaseapp.com',
-    storageBucket: 'gas-kampus.firebasestorage.app',
-    measurementId: 'G-NLDMDSPMSM',
+    apiKey: 'AIzaSyBF9SZN3rumD73SO4rI8eCGz7ZB3UVLKqo',
+    appId: '1:133243423346:web:3c123c232c5c17c2b290eb',
+    messagingSenderId: '133243423346',
+    projectId: 'gas-kampus-fc4ab',
+    authDomain: 'gas-kampus-fc4ab.firebaseapp.com',
+    storageBucket: 'gas-kampus-fc4ab.firebasestorage.app',
+    measurementId: 'G-0TYCXEFTE3',
   );
 
   static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyBMmXHk6zB7C-ETxCA4cjWmBFFHEcDLmCc',
-    appId: '1:310241410391:android:300467c3b9203b3acd9212',
-    messagingSenderId: '310241410391',
-    projectId: 'gas-kampus',
-    storageBucket: 'gas-kampus.firebasestorage.app',
+    apiKey: 'AIzaSyDiymYkWQVPT804KPlAdHf8R7C-HUIE3ZI',
+    appId: '1:133243423346:android:4dd88251819d8d7ab290eb',
+    messagingSenderId: '133243423346',
+    projectId: 'gas-kampus-fc4ab',
+    storageBucket: 'gas-kampus-fc4ab.firebasestorage.app',
   );
-
   static const FirebaseOptions ios = FirebaseOptions(
-    apiKey: 'AIzaSyAu2aoECoDz1XRCkVG4e3LrM5UmD12UvC0',
-    appId: '1:310241410391:ios:529757df61e6240dcd9212',
-    messagingSenderId: '310241410391',
-    projectId: 'gas-kampus',
-    storageBucket: 'gas-kampus.firebasestorage.app',
+    apiKey: 'AIzaSyAp10b3f3NWR57NGTSKlVdO6UIuG-XDgDk',
+    appId: '1:133243423346:ios:aebcafbf49806fafb290eb',
+    messagingSenderId: '133243423346',
+    projectId: 'gas-kampus-fc4ab',
+    storageBucket: 'gas-kampus-fc4ab.firebasestorage.app',
     iosBundleId: 'com.example.gasKampusapp',
   );
-
   static const FirebaseOptions macos = FirebaseOptions(
-    apiKey: 'AIzaSyAu2aoECoDz1XRCkVG4e3LrM5UmD12UvC0',
-    appId: '1:310241410391:ios:529757df61e6240dcd9212',
-    messagingSenderId: '310241410391',
-    projectId: 'gas-kampus',
-    storageBucket: 'gas-kampus.firebasestorage.app',
+    apiKey: 'AIzaSyAp10b3f3NWR57NGTSKlVdO6UIuG-XDgDk',
+    appId: '1:133243423346:ios:aebcafbf49806fafb290eb',
+    messagingSenderId: '133243423346',
+    projectId: 'gas-kampus-fc4ab',
+    storageBucket: 'gas-kampus-fc4ab.firebasestorage.app',
     iosBundleId: 'com.example.gasKampusapp',
   );
 
   static const FirebaseOptions windows = FirebaseOptions(
-    apiKey: 'AIzaSyDaGcYEvkJUDzg5fAeb7JBeg7vulF_K53M',
-    appId: '1:310241410391:web:2d0f02fed69ebc27cd9212',
-    messagingSenderId: '310241410391',
-    projectId: 'gas-kampus',
-    authDomain: 'gas-kampus.firebaseapp.com',
-    storageBucket: 'gas-kampus.firebasestorage.app',
-    measurementId: 'G-6E4B7MTLZS',
+    apiKey: 'AIzaSyBF9SZN3rumD73SO4rI8eCGz7ZB3UVLKqo',
+    appId: '1:133243423346:web:925f40775baff8aeb290eb',
+    messagingSenderId: '133243423346',
+    projectId: 'gas-kampus-fc4ab',
+    authDomain: 'gas-kampus-fc4ab.firebaseapp.com',
+    storageBucket: 'gas-kampus-fc4ab.firebasestorage.app',
+    measurementId: 'G-MY6YD6Y0V6',
   );
 }
