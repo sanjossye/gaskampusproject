@@ -47,6 +47,7 @@ class FoodMerchantsScreen extends StatefulWidget {
 class _FoodMerchantsScreenState extends State<FoodMerchantsScreen> {
   final MerchantService _merchantService = MerchantService();
   final TextEditingController _searchCtrl = TextEditingController();
+  late final Stream<List<MerchantModel>> _merchantsStream;
 
   String _selectedCategory = 'Semua';
   LatLng _studentPos =
@@ -56,6 +57,7 @@ class _FoodMerchantsScreenState extends State<FoodMerchantsScreen> {
   @override
   void initState() {
     super.initState();
+    _merchantsStream = _merchantService.streamMerchants().asBroadcastStream();
     FarePricingService.init();
     _detectStudentGps();
   }
@@ -231,7 +233,7 @@ class _FoodMerchantsScreenState extends State<FoodMerchantsScreen> {
           // Daftar Toko Makanan
           Expanded(
             child: StreamBuilder<List<MerchantModel>>(
-              stream: _merchantService.streamMerchants(),
+              stream: _merchantsStream,
               builder: (context, snapshot) {
                 final rawList = snapshot.data ?? [];
                 final merchants = rawList.isNotEmpty

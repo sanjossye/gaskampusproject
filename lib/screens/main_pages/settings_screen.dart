@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -34,7 +35,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _loadingProfile = true;
   String? _ktmUrl;
-  String? _ktmBase64;
+  Uint8List? _ktmBytes;
   bool _loadingKtm = true;
   String? _profileError;
 
@@ -85,9 +86,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final ktmDoc =
             await userRef.collection('documents').doc('ktm').get();
         final base64Data = ktmDoc.data()?['base64'] as String?;
+        Uint8List? decodedBytes;
+        if (base64Data != null && base64Data.isNotEmpty) {
+          try {
+            decodedBytes = base64Decode(base64Data);
+          } catch (_) {
+            decodedBytes = null;
+          }
+        }
         if (!mounted) return;
         setState(() {
-          _ktmBase64 = (base64Data != null && base64Data.isNotEmpty) ? base64Data : null;
+          _ktmBytes = decodedBytes;
           _loadingKtm = false;
         });
       } else if (mounted) {
@@ -639,16 +648,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       );
-    } else if (_ktmBase64 != null) {
+    } else if (_ktmBytes != null) {
       content = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(12),
             child: Image.memory(
-              base64Decode(_ktmBase64!),
+              _ktmBytes!,
               height: 200,
               fit: BoxFit.cover,
+              gaplessPlayback: true,
+              cacheWidth: 640,
               errorBuilder: (context, error, stack) => _ktmPlaceholder(tp, ts, 'Gagal menampilkan gambar KTM.'),
             ),
           ),

@@ -20,6 +20,7 @@ class _AdminVoucherManagementScreenState
     extends State<AdminVoucherManagementScreen> {
   String _selectedCategory = 'SEMUA';
   String _searchQuery = '';
+  late final Stream<List<VoucherModel>> _vouchersStream;
 
   final List<String> _categories = [
     'SEMUA',
@@ -33,6 +34,7 @@ class _AdminVoucherManagementScreenState
   @override
   void initState() {
     super.initState();
+    _vouchersStream = VoucherService.streamAllVouchers().asBroadcastStream();
     VoucherService.seedDefaultVouchersIfEmpty();
   }
 
@@ -815,7 +817,7 @@ class _AdminVoucherManagementScreenState
           // Stream Daftar Voucher dari Firestore
           Expanded(
             child: StreamBuilder<List<VoucherModel>>(
-              stream: VoucherService.streamAllVouchers(),
+              stream: _vouchersStream,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return const Center(child: CircularProgressIndicator());

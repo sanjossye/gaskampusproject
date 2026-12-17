@@ -18,9 +18,36 @@ TextStyle _body(Color c, double sz, FontWeight w, {double? ls, double? h}) =>
     );
 
 /// Menampilkan daftar driver terverifikasi nyata dari Firestore, diurutkan
-/// berdasarkan rating tertinggi (tanpa data dummy).
-class FavoriteDriversScreen extends StatelessWidget {
+/// berdasarkan rating tertinggi (tanpa data dummy, hemat kuota dengan `.get()` + refresh).
+class FavoriteDriversScreen extends StatefulWidget {
   const FavoriteDriversScreen({super.key});
+
+  @override
+  State<FavoriteDriversScreen> createState() => _FavoriteDriversScreenState();
+}
+
+class _FavoriteDriversScreenState extends State<FavoriteDriversScreen> {
+  late Future<QuerySnapshot<Map<String, dynamic>>> _driversFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _driversFuture = _fetchDrivers();
+  }
+
+  Future<QuerySnapshot<Map<String, dynamic>>> _fetchDrivers() {
+    return FirebaseFirestore.instance
+        .collection('users')
+        .where('role', whereIn: ['driver_kampus', 'driver_umum'])
+        .limit(60)
+        .get();
+  }
+
+  Future<void> _refresh() async {
+    final next = _fetchDrivers();
+    setState(() => _driversFuture = next);
+    await next;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,14 +77,19 @@ class FavoriteDriversScreen extends StatelessWidget {
           style: _body(tp, 18, FontWeight.bold),
         ),
         centerTitle: true,
+        actions: [
+          IconButton(
+            tooltip: 'Perbarui daftar',
+            icon: Icon(Icons.refresh_rounded, color: tp),
+            onPressed: _refresh,
+          ),
+        ],
       ),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: FirebaseFirestore.instance
-            .collection('users')
-            .where('role', whereIn: ['driver_kampus', 'driver_umum'])
-            .snapshots(),
+      body: FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        future: _driversFuture,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
+          if (snapshot.connectionState == ConnectionState.waiting &&
+              !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           final docs = (snapshot.data?.docs ?? [])
@@ -103,10 +135,15 @@ class FavoriteDriversScreen extends StatelessWidget {
             );
           }
 
-          return ListView.separated(
-            padding: const EdgeInsets.all(20),
-            physics: const BouncingScrollPhysics(),
-            itemCount: docs.length,
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            color: kPrimaryDeep,
+            child: ListView.separated(
+              padding: const EdgeInsets.all(20),
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: BouncingScrollPhysics(),
+              ),
+              itemCount: docs.length,
             separatorBuilder: (_, _) => const SizedBox(height: 12),
             itemBuilder: (context, index) {
               final data = docs[index].data();
@@ -236,6 +273,7 @@ class FavoriteDriversScreen extends StatelessWidget {
                 ),
               );
             },
+          ),
           );
         },
       ),

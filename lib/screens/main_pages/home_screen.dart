@@ -219,6 +219,7 @@ class _HomeScreenState extends State<HomeScreen>
     _onlineDriversStream = FirebaseFirestore.instance
         .collection('users')
         .where('isOnline', isEqualTo: true)
+        .limit(30)
         .snapshots()
         .asBroadcastStream();
     _loadUserData();

@@ -16,6 +16,17 @@ class NotificationsScreen extends StatefulWidget {
 
 class _NotificationsScreenState extends State<NotificationsScreen> {
   String _selectedMonth = 'Semua Bulan';
+  Stream<List<AppNotificationRecord>>? _notificationsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _notificationsStream =
+          NotificationService.streamNotifications(uid).asBroadcastStream();
+    }
+  }
 
   String _getMonthName(int monthIndex) {
     const months = [
@@ -193,7 +204,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     ),
                   )
                 : StreamBuilder<List<AppNotificationRecord>>(
-                    stream: NotificationService.streamNotifications(uid),
+                    stream: _notificationsStream ?? const Stream.empty(),
                     builder: (context, snapshot) {
                       if (snapshot.connectionState == ConnectionState.waiting &&
                           !snapshot.hasData) {

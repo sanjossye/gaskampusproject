@@ -433,25 +433,33 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
     );
 
+    // Render hanya tab aktif agar tab Admin lain tidak menahan RAM dan
+    // tidak membuka stream Firestore secara bersamaan saat belum dibuka.
+    final Widget activeBody = switch (_currentIndex) {
+      0 => _buildDashboardContent(
+        context,
+        isDark,
+        bg,
+        textColorPrimary,
+        textColorSecondary,
+        borderColor,
+      ),
+      1 => AdminDriversScreen(initialTab: _userTabIndex),
+      3 => const AdminOrdersScreen(),
+      4 => const AdminReportsScreen(),
+      _ => _buildDashboardContent(
+        context,
+        isDark,
+        bg,
+        textColorPrimary,
+        textColorSecondary,
+        borderColor,
+      ),
+    };
+
     return Scaffold(
       backgroundColor: bg,
-      body: IndexedStack(
-        index: _currentIndex,
-        children: [
-          _buildDashboardContent(
-            context,
-            isDark,
-            bg,
-            textColorPrimary,
-            textColorSecondary,
-            borderColor,
-          ),
-          AdminDriversScreen(initialTab: _userTabIndex),
-          const SizedBox(), // Spacer for center Quick Action button
-          const AdminOrdersScreen(),
-          const AdminReportsScreen(),
-        ],
-      ),
+      body: activeBody,
       bottomNavigationBar: _buildBottomNav(isDark),
     );
   }

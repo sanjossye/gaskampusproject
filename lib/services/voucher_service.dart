@@ -87,6 +87,40 @@ class VoucherService {
     });
   }
 
+  static List<VoucherModel>? _cachedActiveVouchers;
+  static DateTime? _cachedActiveVouchersAt;
+  static const Duration _activeVoucherCacheTtl = Duration(minutes: 2);
+
+  /// Ambil voucher aktif sekali via `.get()` dengan cache 2 menit (hemat kuota Firestore).
+  static Future<List<VoucherModel>> fetchActiveVouchersOnce({
+    bool forceRefresh = false,
+  }) async {
+    final now = DateTime.now();
+    if (!forceRefresh &&
+        _cachedActiveVouchers != null &&
+        _cachedActiveVouchersAt != null &&
+        now.difference(_cachedActiveVouchersAt!) < _activeVoucherCacheTtl) {
+      return _cachedActiveVouchers!;
+    }
+    try {
+      final snapshot = await _vouchersCol.limit(50).get();
+      if (snapshot.docs.isEmpty) {
+        _cachedActiveVouchers = defaultVouchers;
+      } else {
+        final list = snapshot.docs
+            .map((doc) => VoucherModel.fromMap(doc.data(), doc.id))
+            .where((v) => v.isActive)
+            .toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        _cachedActiveVouchers = list;
+      }
+      _cachedActiveVouchersAt = now;
+      return _cachedActiveVouchers!;
+    } catch (_) {
+      return _cachedActiveVouchers ?? defaultVouchers;
+    }
+  }
+
   /// Stream voucher aktif untuk Mahasiswa di halaman Promo & Pesanan
   static Stream<List<VoucherModel>> streamActiveVouchers() {
     return _vouchersCol.snapshots().map((snapshot) {

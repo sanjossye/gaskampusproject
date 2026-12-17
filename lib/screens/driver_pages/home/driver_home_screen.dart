@@ -57,7 +57,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
   Stream<List<CourseScheduleItem>>? _schedulesStream;
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _leaderboardStream;
+  Future<QuerySnapshot<Map<String, dynamic>>>? _leaderboardFuture;
   Stream<int>? _unreadNotifStream;
   Timer? _presenceTimer;
 
@@ -81,19 +81,22 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         _boundDriverUid!,
       ).asBroadcastStream();
     }
-    _leaderboardStream = FirebaseFirestore.instance
-        .collection('users')
-        .where('role', isEqualTo: 'driver_kampus')
-        .snapshots()
-        .asBroadcastStream();
     _listenDriverProfile();
     _initDeviceGps();
     _presenceTimer = Timer.periodic(
-      const Duration(seconds: 60),
+      const Duration(seconds: 120),
       (_) {
         if (_effectiveOnline) _syncPresence();
       },
     );
+  }
+
+  Future<QuerySnapshot<Map<String, dynamic>>> _loadLeaderboardOnce() {
+    return FirebaseFirestore.instance
+        .collection('users')
+        .where('role', isEqualTo: 'driver_kampus')
+        .limit(30)
+        .get();
   }
 
   void _listenDriverProfile() {
@@ -286,7 +289,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       final moved =
           MapRouteService.distanceInMeters(_driverGps, liveGps.position);
       setState(() => _driverGps = liveGps.position);
-      if (moved > 25) {
+      if (_effectiveOnline && moved > 40) {
         _syncPresence();
       }
     });
@@ -532,6 +535,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     onTap: () {
                       setState(() {
                         _isLeaderboardExpanded = !_isLeaderboardExpanded;
+                        if (_isLeaderboardExpanded &&
+                            _leaderboardFuture == null) {
+                          _leaderboardFuture = _loadLeaderboardOnce();
+                        }
                       });
                     },
                     child: Container(
@@ -1241,6 +1248,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           stream: FirebaseFirestore.instance
               .collection('orders')
               .where('status', whereIn: ['searching', 'pending'])
+              .limit(25)
               .snapshots(),
           builder: (context, snap) {
             final waitingDocs = snap.data?.docs ?? [];
@@ -1357,8 +1365,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             ),
           ],
         ),
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: _leaderboardStream ?? const Stream.empty(),
+        child: FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          future: _leaderboardFuture,
           builder: (context, snapshot) {
             final docs = snapshot.data?.docs ?? [];
             final ranked = docs.map((d) {
@@ -1393,12 +1401,24 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                       size: 16,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Leaderboard Driver Mahasiswa (Real-Time)',
-                      style: TextStyle(
-                        color: textColorPrimary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
+                    Expanded(
+                      child: Text(
+                        'Leaderboard Driver Mahasiswa',
+                        style: TextStyle(
+                          color: textColorPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(99),
+                      onTap: () => setState(
+                        () => _leaderboardFuture = _loadLeaderboardOnce(),
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(Icons.refresh_rounded, size: 16),
                       ),
                     ),
                   ],

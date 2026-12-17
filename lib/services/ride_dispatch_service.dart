@@ -41,9 +41,9 @@ class _DriverCandidate {
 ///    otomatis ke semua driver aktif online (Mahasiswa maupun Umum).
 class RideDispatchService {
   static const double _nearbyRadiusMeters = 3000.0;
-  static const int presenceFreshSeconds = 180;
+  static const int presenceFreshSeconds = 240;
   static const int offerTimeoutSeconds = 15;
-  static const int _minPresenceWriteIntervalSeconds = 25;
+  static const int _minPresenceWriteIntervalSeconds = 45;
 
   static final Map<String, DateTime> _lastPresenceWriteAt = {};
   static final Map<String, bool> _lastPresenceOnlineState = {};
@@ -156,6 +156,7 @@ class RideDispatchService {
           'status',
           whereIn: const ['searching', 'accepted', 'onPickup', 'arrived', 'onTrip'],
         )
+        .limit(30)
         .snapshots();
   }
 

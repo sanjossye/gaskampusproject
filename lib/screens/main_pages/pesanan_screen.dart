@@ -2363,6 +2363,8 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
   Timer? _phaseTimer;
   Timer? _otwTimer;
   Timer? _escalateTimer;
+  int _escalateAttempts = 0;
+  static const int _maxEscalateAttempts = 3;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _orderSub;
   String _driverId = '';
   String _driverName = 'Driver GasKampus';
@@ -2413,8 +2415,19 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
   void _listenLiveRideOrder() {
     if (widget.orderId.isEmpty || widget.orderId.startsWith('ride_')) return;
     _escalateTimer?.cancel();
-    _escalateTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (!mounted || _phase != _RidePhase.searching) return;
+    _escalateAttempts = 0;
+    _escalateTimer = Timer.periodic(const Duration(seconds: 15), (timer) {
+      if (!mounted || _phase != _RidePhase.searching) {
+        timer.cancel();
+        return;
+      }
+      _escalateAttempts++;
+      if (_escalateAttempts > _maxEscalateAttempts) {
+        // Setelah 3× eskalasi (45 detik), pesanan sudah terbuka otomatis untuk
+        // seluruh driver aktif sehingga polling tidak perlu berjalan terus.
+        timer.cancel();
+        return;
+      }
       RideDispatchService().escalateIfTimedOut(
         orderId: widget.orderId,
         pickupPos: _pickupLatLng,

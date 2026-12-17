@@ -21,6 +21,13 @@ class _AdminMerchantManagementScreenState
     extends State<AdminMerchantManagementScreen> {
   String _selectedCategory = 'Semua';
   String _searchQuery = '';
+  late final Stream<List<MerchantModel>> _merchantsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _merchantsStream = AdminMerchantService.streamAllMerchants().asBroadcastStream();
+  }
 
   final List<String> _categories = [
     'Semua',
@@ -920,7 +927,7 @@ class _AdminMerchantManagementScreenState
         ],
       ),
       body: StreamBuilder<List<MerchantModel>>(
-        stream: AdminMerchantService.streamAllMerchants(),
+        stream: _merchantsStream,
         builder: (context, snapshot) {
           final merchants = snapshot.data ?? [];
           final totalStores = merchants.length;

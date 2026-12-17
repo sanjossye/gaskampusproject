@@ -26,6 +26,19 @@ class PromoScreen extends StatefulWidget {
 class _PromoScreenState extends State<PromoScreen> {
   int _selectedTab = 0; // 0: Voucher Saya, 1: Promo Menarik, 2: Riwayat
   String _promoFilter = 'Semua';
+  late Future<List<VoucherModel>> _vouchersFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _vouchersFuture = VoucherService.fetchActiveVouchersOnce();
+  }
+
+  Future<void> _refreshVouchers() async {
+    final next = VoucherService.fetchActiveVouchersOnce(forceRefresh: true);
+    setState(() => _vouchersFuture = next);
+    await next;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -35,8 +48,13 @@ class _PromoScreenState extends State<PromoScreen> {
     final border = isDark ? kBorderDark : kBorderLight;
     final card   = isDark ? kCardDark : kCardLight;
 
-    return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
+    return RefreshIndicator(
+      onRefresh: _refreshVouchers,
+      color: kPrimaryDeep,
+      child: CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(
+        parent: BouncingScrollPhysics(),
+      ),
       slivers: [
         // ── 1. Header ──
         SliverToBoxAdapter(child: _buildHeader(tp, ts, border, card, isDark)),
@@ -64,6 +82,7 @@ class _PromoScreenState extends State<PromoScreen> {
 
         const SliverToBoxAdapter(child: SizedBox(height: 36)),
       ],
+    ),
     );
   }
 
@@ -272,8 +291,8 @@ class _PromoScreenState extends State<PromoScreen> {
   }
 
   Widget _buildVouchersSection(Color tp, Color ts, Color card, Color border) {
-    return StreamBuilder<List<VoucherModel>>(
-      stream: VoucherService.streamActiveVouchers(),
+    return FutureBuilder<List<VoucherModel>>(
+      future: _vouchersFuture,
       builder: (context, snapshot) {
         final vouchers = snapshot.data ?? [];
         final countText = '${vouchers.length} Siap Pakai';

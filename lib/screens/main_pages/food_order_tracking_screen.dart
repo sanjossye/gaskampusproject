@@ -57,10 +57,18 @@ class FoodOrderTrackingScreen extends StatefulWidget {
 class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _animCtrl;
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _orderStream;
 
   @override
   void initState() {
     super.initState();
+    if (_isRemoteOrder) {
+      _orderStream = FirebaseFirestore.instance
+          .collection('orders')
+          .doc(widget.orderId)
+          .snapshots()
+          .asBroadcastStream();
+    }
     _animCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2800),
@@ -228,10 +236,7 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
     return Scaffold(
       backgroundColor: bg,
       body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-        stream: FirebaseFirestore.instance
-            .collection('orders')
-            .doc(widget.orderId)
-            .snapshots(),
+        stream: _orderStream,
         builder: (context, snapshot) {
           final data = snapshot.data?.data();
           final status = (data?['status'] ?? widget.initialStatus).toString();

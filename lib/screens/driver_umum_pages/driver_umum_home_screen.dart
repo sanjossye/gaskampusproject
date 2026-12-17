@@ -65,7 +65,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   StreamSubscription<DriverGpsResult>? _gpsStreamSub;
   Stream<int>? _unreadNotifStream;
   Stream<DriverScheduleState>? _shiftStream;
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _leaderboardStream;
+  Future<QuerySnapshot<Map<String, dynamic>>>? _leaderboardFuture;
 
   // Lokasi perangkat real-time (GPS)
   LatLng _driverGps = MapRouteService.lastKnownDriverGps?.position ??
@@ -90,21 +90,16 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
         _boundDriverUid!,
       ).asBroadcastStream();
     }
-    _leaderboardStream = FirebaseFirestore.instance
-        .collection('users')
-        .where('role', isEqualTo: 'driver_umum')
-        .snapshots()
-        .asBroadcastStream();
     _listenToFirebaseData();
     _initDeviceGps();
     _presenceTimer = Timer.periodic(
-      const Duration(seconds: 60),
+      const Duration(seconds: 120),
       (_) {
         if (_effectiveOnline) _syncPresence();
       },
     );
     _onlineHoursTimer = Timer.periodic(
-      const Duration(minutes: 2),
+      const Duration(minutes: 3),
       (_) {
         final uid = FirebaseAuth.instance.currentUser?.uid;
         if (uid != null && _effectiveOnline) {
@@ -112,6 +107,14 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
         }
       },
     );
+  }
+
+  Future<QuerySnapshot<Map<String, dynamic>>> _loadLeaderboardOnce() {
+    return FirebaseFirestore.instance
+        .collection('users')
+        .where('role', isEqualTo: 'driver_umum')
+        .limit(30)
+        .get();
   }
 
   Future<void> _syncPresence({bool force = false}) async {
@@ -154,7 +157,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
         _driverGps = liveGps.position;
         _isRealGps = true;
       });
-      if (moved > 25) {
+      if (_effectiveOnline && moved > 40) {
         _syncPresence();
       }
       if (moved > 35 ||
@@ -607,6 +610,10 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
                     onTap: () {
                       setState(() {
                         _isLeaderboardExpanded = !_isLeaderboardExpanded;
+                        if (_isLeaderboardExpanded &&
+                            _leaderboardFuture == null) {
+                          _leaderboardFuture = _loadLeaderboardOnce();
+                        }
                       });
                     },
                     child: Container(
@@ -1287,8 +1294,8 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
             ),
           ],
         ),
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: _leaderboardStream ?? const Stream.empty(),
+        child: FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          future: _leaderboardFuture,
           builder: (context, snapshot) {
             final docs = snapshot.data?.docs ?? [];
             final ranked = docs.map((d) {
@@ -1315,13 +1322,25 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
                   children: [
-                    Icon(Icons.emoji_events_rounded, color: Colors.amber, size: 16),
-                    SizedBox(width: 8),
-                    Text(
-                      'Leaderboard Driver Umum (Real-Time)',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    const Icon(Icons.emoji_events_rounded, color: Colors.amber, size: 16),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Leaderboard Driver Umum',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(99),
+                      onTap: () => setState(
+                        () => _leaderboardFuture = _loadLeaderboardOnce(),
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(Icons.refresh_rounded, size: 16),
+                      ),
                     ),
                   ],
                 ),
@@ -1520,6 +1539,7 @@ class _HotspotRadarSheetState extends State<_HotspotRadarSheet> {
         stream: FirebaseFirestore.instance
             .collection('orders')
             .where('status', whereIn: ['searching', 'pending'])
+            .limit(25)
             .snapshots(),
         builder: (context, orderSnap) {
           final liveOrders = orderSnap.data?.docs ?? [];

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -309,6 +310,7 @@ class MerchantService {
             'onTrip',
           ],
         )
+        .limit(30)
         .snapshots();
   }
 
@@ -676,6 +678,32 @@ class MerchantImageRenderer extends StatelessWidget {
   final Widget fallback;
   final BoxFit fit;
 
+  /// Cache LRU terbatas (maks 48 gambar) agar `base64Decode` TIDAK dijalankan ulang
+  /// setiap kali layar scroll / rebuild — hemat RAM dan CPU secara signifikan.
+  static final LinkedHashMap<String, Uint8List> _decodedCache =
+      LinkedHashMap<String, Uint8List>();
+  static const int _maxCacheEntries = 48;
+
+  static Uint8List? _decodeCached(String rawDataUri) {
+    final cached = _decodedCache.remove(rawDataUri);
+    if (cached != null) {
+      _decodedCache[rawDataUri] = cached;
+      return cached;
+    }
+    final commaIdx = rawDataUri.indexOf(',');
+    if (commaIdx <= 0 || commaIdx >= rawDataUri.length - 1) return null;
+    try {
+      final bytes = base64Decode(rawDataUri.substring(commaIdx + 1));
+      _decodedCache[rawDataUri] = bytes;
+      while (_decodedCache.length > _maxCacheEntries) {
+        _decodedCache.remove(_decodedCache.keys.first);
+      }
+      return bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   const MerchantImageRenderer({
     super.key,
     required this.imageData,
@@ -689,20 +717,17 @@ class MerchantImageRenderer extends StatelessWidget {
     if (trimmed.isEmpty) return fallback;
 
     if (trimmed.startsWith('data:image')) {
-      final commaIdx = trimmed.indexOf(',');
-      if (commaIdx > 0 && commaIdx < trimmed.length - 1) {
-        try {
-          final bytes = base64Decode(trimmed.substring(commaIdx + 1));
-          return Image.memory(
-            bytes,
-            fit: fit,
-            width: double.infinity,
-            height: double.infinity,
-            errorBuilder: (_, _, _) => fallback,
-          );
-        } catch (_) {
-          return fallback;
-        }
+      final bytes = _decodeCached(trimmed);
+      if (bytes != null) {
+        return Image.memory(
+          bytes,
+          fit: fit,
+          width: double.infinity,
+          height: double.infinity,
+          gaplessPlayback: true,
+          cacheWidth: 480,
+          errorBuilder: (_, _, _) => fallback,
+        );
       }
       return fallback;
     }
@@ -713,6 +738,7 @@ class MerchantImageRenderer extends StatelessWidget {
         fit: fit,
         width: double.infinity,
         height: double.infinity,
+        cacheWidth: 480,
         errorBuilder: (_, _, _) => fallback,
       );
     }

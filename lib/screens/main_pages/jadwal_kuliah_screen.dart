@@ -431,10 +431,20 @@ class MahasiswaScheduleSection extends StatefulWidget {
 class _MahasiswaScheduleSectionState extends State<MahasiswaScheduleSection> {
   /// 0 = Semua Hari, 1 = Senin .. 5 = Jumat
   int _selectedDayFilter = 0;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _schedulesStream;
 
   @override
   void initState() {
     super.initState();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _schedulesStream = FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('schedules')
+          .snapshots()
+          .asBroadcastStream();
+    }
     _syncUserDocSchedules();
   }
 
@@ -480,16 +490,9 @@ class _MahasiswaScheduleSectionState extends State<MahasiswaScheduleSection> {
     final ts = isDark ? const Color(0xFF8A9E70) : const Color(0xFF6B7A5A);
     final cardBg = isDark ? kCardDark : kCardLight;
     final border = isDark ? kBorderDark : kBorderLight;
-    final uid = FirebaseAuth.instance.currentUser?.uid;
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: uid != null
-          ? FirebaseFirestore.instance
-                .collection('users')
-                .doc(uid)
-                .collection('schedules')
-                .snapshots()
-          : null,
+      stream: _schedulesStream,
       builder: (context, snapshot) {
         return ValueListenableBuilder<List<CourseScheduleItem>>(
           valueListenable: StudentScheduleStore.schedulesNotifier,
@@ -1005,6 +1008,21 @@ class JadwalKuliahScreen extends StatefulWidget {
 
 class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
   int _selectedDay = 0; // 0 = Semua Hari, 1..5 = Senin..Jumat
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _schedulesStream;
+
+  @override
+  void initState() {
+    super.initState();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _schedulesStream = FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('schedules')
+          .snapshots()
+          .asBroadcastStream();
+    }
+  }
 
   Future<void> _handleAddSchedule() async {
     final added = await showDialog<CourseScheduleItem>(
@@ -1066,7 +1084,6 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
     final ts = isDark ? const Color(0xFF8A9E70) : const Color(0xFF6B7A5A);
     final cardBg = isDark ? kCardDark : kCardLight;
     final border = isDark ? kBorderDark : kBorderLight;
-    final uid = FirebaseAuth.instance.currentUser?.uid;
 
     return Scaffold(
       backgroundColor: bg,
@@ -1108,13 +1125,7 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
         ],
       ),
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: uid != null
-            ? FirebaseFirestore.instance
-                  .collection('users')
-                  .doc(uid)
-                  .collection('schedules')
-                  .snapshots()
-            : null,
+        stream: _schedulesStream,
         builder: (context, snapshot) {
           return ValueListenableBuilder<List<CourseScheduleItem>>(
             valueListenable: StudentScheduleStore.schedulesNotifier,
