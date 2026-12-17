@@ -1589,7 +1589,7 @@ class _HotspotRadarSheetState extends State<_HotspotRadarSheet> {
                           SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Peta Radar & Hotspot USU',
+                              'Peta Area Ramai Kampus USU',
                               style: TextStyle(
                                 fontSize: 17,
                                 fontWeight: FontWeight.bold,
@@ -1613,7 +1613,7 @@ class _HotspotRadarSheetState extends State<_HotspotRadarSheet> {
                 ),
                 const SizedBox(height: 12),
 
-                // Peta Hotspot Kampus + GPS Driver + Order Menunggu
+                // Peta Area Ramai Kampus + GPS Driver + Order Menunggu
                 ClipRRect(
                   borderRadius: BorderRadius.circular(18),
                   child: SizedBox(

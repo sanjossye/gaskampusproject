@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../services/merchant_service.dart';
 import '../../services/rating_service.dart';
+import '../../widgets/app_popup_dialog.dart';
 import '../../widgets/cancel_reason_sheet.dart';
 
 const Color _kPrimary = Color(0xFFC0F637);
@@ -106,11 +107,10 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
     required String driverId,
   }) async {
     if (_selectedMerchantStars <= 0 && _selectedDriverStars <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Pilih bintang terlebih dahulu sebelum mengirim rating.'),
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showWarning(
+        context,
+        title: 'Pilih Rating Bintang',
+        message: 'Pilih bintang terlebih dahulu sebelum mengirim penilaian.',
       );
       return;
     }
@@ -134,21 +134,17 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
       }
       if (!mounted) return;
       setState(() => _ratingSentLocal = true);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Terima kasih! Rating nyata kamu sudah tersimpan.'),
-          backgroundColor: Color(0xFF16A34A),
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showSuccess(
+        context,
+        title: 'Penilaian Terkirim',
+        message: 'Terima kasih! Rating nyata Anda telah berhasil tersimpan.',
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal mengirim rating: $e'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Mengirim Rating',
+        message: 'Terjadi kendala saat menyimpan penilaian: $e',
       );
     } finally {
       if (mounted) setState(() => _submittingRating = false);
@@ -178,23 +174,20 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
         cancelReason: reason,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Pesanan dibatalkan ($reason). Jika memakai GasPay, dana otomatis dikembalikan.',
-          ),
-          backgroundColor: Colors.green,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showInfo(
+        context,
+        title: 'Pesanan GasMakan Dibatalkan',
+        message:
+            'Pesanan telah dibatalkan ($reason). Jika menggunakan GasPay, dana otomatis dikembalikan ke dompet Anda.',
+        icon: Icons.cancel_outlined,
+        accentColor: const Color(0xFF16A34A),
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal membatalkan pesanan: $e'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Membatalkan Pesanan',
+        message: 'Terjadi kendala saat membatalkan pesanan makanan: $e',
       );
     } finally {
       if (mounted) setState(() => _isCancelling = false);

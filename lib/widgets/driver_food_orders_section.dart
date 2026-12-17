@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../services/merchant_service.dart';
+import 'app_popup_dialog.dart';
 
 const Color _kPrimary = Color(0xFFC0F637);
 const Color _kPrimaryDeep = Color(0xFF7EB50F);
@@ -48,15 +49,10 @@ class _DriverFoodOrdersSectionState extends State<DriverFoodOrdersSection> {
       await task();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            content: Text('Gagal memperbarui status: $e'),
-            backgroundColor: const Color(0xFF1E293B),
-          ),
+        await AppPopupDialog.showError(
+          context,
+          title: 'Gagal Memperbarui Status',
+          message: 'Tidak dapat memperbarui status pesanan makanan saat ini: $e',
         );
       }
     } finally {
@@ -383,20 +379,16 @@ class _DriverFoodOrdersSectionState extends State<DriverFoodOrdersSection> {
                             () async {
                               await _merchantService
                                   .confirmFoodArrivedByDriver(doc.id);
-                              if (mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    behavior: SnackBarBehavior.floating,
-                                    backgroundColor: const Color(0xFF16A34A),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(14),
-                                    ),
-                                    content: const Text(
-                                      'Pesanan GasMakan selesai! Ongkir pengantaran telah dicatat ke dompet GasPay.',
-                                    ),
-                                  ),
-                                );
-                              }
+                                if (mounted) {
+                                  await AppPopupDialog.showOrderCompleted(
+                                    context,
+                                    badgeText: 'GASMAKAN SELESAI',
+                                    title: 'Pesanan GasMakan Selesai!',
+                                    message:
+                                        'Pesanan makanan telah diserahkan ke pemesan. Ongkir pengantaran Anda telah otomatis dicatat ke dompet GasPay.',
+                                    buttonText: 'Selesai & Lanjut',
+                                  );
+                                }
                             },
                           );
                         },

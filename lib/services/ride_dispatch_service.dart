@@ -154,7 +154,14 @@ class RideDispatchService {
         .collection('orders')
         .where(
           'status',
-          whereIn: const ['searching', 'accepted', 'onPickup', 'arrived', 'onTrip'],
+          whereIn: const [
+            'pending',
+            'searching',
+            'accepted',
+            'onPickup',
+            'arrived',
+            'onTrip',
+          ],
         )
         .limit(30)
         .snapshots();
@@ -345,6 +352,7 @@ class RideDispatchService {
     final orderRef = _db.collection('orders').doc(orderId);
     final driverRef = _db.collection('users').doc(driverId);
 
+    String acceptedServiceType = 'antar';
     final accepted = await _db.runTransaction<bool>((tx) async {
       final driverSnap = await tx.get(driverRef);
       if (driverSnap.exists) {
@@ -359,6 +367,7 @@ class RideDispatchService {
       final data = snap.data() ?? {};
       final currentDriverId = (data['driverId'] ?? '').toString().trim();
       final status = (data['status'] ?? '').toString();
+      acceptedServiceType = (data['serviceType'] ?? 'antar').toString();
       if (currentDriverId.isNotEmpty ||
           (status != 'searching' && status != 'pending')) {
         return false;
@@ -394,13 +403,18 @@ class RideDispatchService {
     });
 
     if (accepted) {
-      await NotificationService.addNotification(
-        uid: driverId,
-        title: 'Pesanan Antar Diterima',
-        body: 'Anda mengambil pesanan antar #$orderId. Segera jemput penumpang di titik pickup.',
-        type: 'order',
-        relatedId: orderId,
-      );
+      final isTitip = acceptedServiceType == 'titip';
+      try {
+        await NotificationService.addNotification(
+          uid: driverId,
+          title: isTitip ? 'Pesanan GasTitip Diterima' : 'Pesanan Antar Diterima',
+          body: isTitip
+              ? 'Anda mengambil pesanan Titip Barang #$orderId. Segera menuju lokasi pengambilan barang.'
+              : 'Anda mengambil pesanan antar #$orderId. Segera jemput penumpang di titik pickup.',
+          type: 'order',
+          relatedId: orderId,
+        );
+      } catch (_) {}
     }
     return accepted;
   }
@@ -483,6 +497,7 @@ class RideDispatchService {
 
     String passengerId = '';
     String destinationLabel = 'tujuan';
+    String serviceType = 'antar';
     bool didSettleNow = false;
 
     final settlement = await _db.runTransaction<DriverSettlement>((tx) async {
@@ -494,6 +509,7 @@ class RideDispatchService {
           (orderData['paymentMethod'] ?? 'GasPay').toString();
       final String orderDriverRole =
           (orderData['driverRole'] ?? '').toString().trim();
+      serviceType = (orderData['serviceType'] ?? 'antar').toString();
       passengerId = (orderData['passengerId'] ?? '').toString().trim();
       destinationLabel =
           (orderData['destinationAddress'] ??
@@ -651,29 +667,36 @@ class RideDispatchService {
 
     if (didSettleNow) {
       final int pct = (settlement.commissionRate * 100).round();
-      await NotificationService.addNotification(
-        uid: driverId,
-        title: settlement.isCash
-            ? 'Perjalanan Tunai Selesai'
-            : 'Pendapatan Trip Masuk!',
-        body: settlement.isCash
-            ? 'Trip ke $destinationLabel selesai (Tunai Rp ${WalletService.formatRupiah(settlement.fareAmount)}). Komisi $pct% (Rp ${WalletService.formatRupiah(settlement.commission)}) dipotong dari saldo GasPay.'
-            : 'Trip ke $destinationLabel selesai via GasPay/QRIS. Pendapatan bersih Rp ${WalletService.formatRupiah(settlement.netEarnings)} masuk ke dompet GasPay Anda.',
-        type: 'earning',
-        amount: settlement.netEarnings,
-        relatedId: orderId,
-      );
-
-      if (passengerId.isNotEmpty) {
+      final isTitip = serviceType == 'titip';
+      final labelTrip = isTitip ? 'GasTitip' : 'Trip';
+      try {
         await NotificationService.addNotification(
-          uid: passengerId,
-          title: 'Perjalanan Selesai',
-          body:
-              'Anda telah tiba di $destinationLabel. Tarif Rp ${WalletService.formatRupiah(settlement.fareAmount)}.',
-          type: 'order',
-          amount: settlement.fareAmount,
+          uid: driverId,
+          title: settlement.isCash
+              ? (isTitip ? 'GasTitip Tunai Selesai' : 'Perjalanan Tunai Selesai')
+              : (isTitip ? 'Pendapatan GasTitip Masuk!' : 'Pendapatan Trip Masuk!'),
+          body: settlement.isCash
+              ? '$labelTrip ke $destinationLabel selesai (Tunai Rp ${WalletService.formatRupiah(settlement.fareAmount)}). Komisi $pct% (Rp ${WalletService.formatRupiah(settlement.commission)}) dipotong dari saldo GasPay.'
+              : '$labelTrip ke $destinationLabel selesai via GasPay. Pendapatan bersih Rp ${WalletService.formatRupiah(settlement.netEarnings)} masuk ke dompet GasPay Anda.',
+          type: 'earning',
+          amount: settlement.netEarnings,
           relatedId: orderId,
         );
+      } catch (_) {}
+
+      if (passengerId.isNotEmpty) {
+        try {
+          await NotificationService.addNotification(
+            uid: passengerId,
+            title: isTitip ? 'Pesanan GasTitip Selesai' : 'Perjalanan Selesai',
+            body: isTitip
+                ? 'Barang titipan Anda telah sampai di $destinationLabel. Tarif Rp ${WalletService.formatRupiah(settlement.fareAmount)}.'
+                : 'Anda telah tiba di $destinationLabel. Tarif Rp ${WalletService.formatRupiah(settlement.fareAmount)}.',
+            type: 'order',
+            amount: settlement.fareAmount,
+            relatedId: orderId,
+          );
+        } catch (_) {}
       }
     }
 

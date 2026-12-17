@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'driver_active_trip_screen.dart';
 import '../../../services/map_route_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 
 const Color kGojekGreen = Color(0xFF68CD5C);
 const Color kGojekNeon = Color(0xFFC1F637);
@@ -431,12 +432,13 @@ class _DriverNavigationScreenState extends State<DriverNavigationScreen>
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
-                        onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Anda sudah sampai di titik jemput.'),
-                            ),
+                        onPressed: () async {
+                          await AppPopupDialog.showStatusUpdate(
+                            context,
+                            title: 'Tiba di Titik Jemput',
+                            message: 'Status diperbarui. Anda sudah sampai di lokasi penjemputan.',
                           );
+                          if (!context.mounted) return;
                           Navigator.pushReplacement(
                             context,
                             MaterialPageRoute(

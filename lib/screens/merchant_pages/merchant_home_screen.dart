@@ -8,6 +8,7 @@ import '../../models/merchant_model.dart';
 import '../../services/auth_services.dart';
 import '../../services/map_route_service.dart';
 import '../../services/merchant_service.dart';
+import '../../widgets/app_popup_dialog.dart';
 import '../login_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
@@ -1621,12 +1622,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
                             final bytes = await picked.readAsBytes();
                             if (bytes.length > 500 * 1024) {
                               if (sheetCtx.mounted) {
-                                ScaffoldMessenger.of(sheetCtx).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Ukuran gambar terlalu besar (maks 500 KB).',
-                                    ),
-                                  ),
+                                await AppPopupDialog.showWarning(
+                                  sheetCtx,
+                                  title: 'Ukuran Gambar Terlalu Besar',
+                                  message:
+                                      'Ukuran foto banner maksimal 500 KB. Pilih gambar lain yang lebih ringan.',
                                 );
                               }
                               return;
@@ -1906,12 +1906,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
                             final bytes = await picked.readAsBytes();
                             if (bytes.length > 350 * 1024) {
                               if (sheetCtx.mounted) {
-                                ScaffoldMessenger.of(sheetCtx).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Ukuran foto menu maksimal 350 KB.',
-                                    ),
-                                  ),
+                                await AppPopupDialog.showWarning(
+                                  sheetCtx,
+                                  title: 'Ukuran Foto Terlalu Besar',
+                                  message:
+                                      'Ukuran foto menu maksimal 350 KB. Pilih gambar yang lebih kecil.',
                                 );
                               }
                               return;

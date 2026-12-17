@@ -279,18 +279,48 @@ class AuthService {
 
   // ─── Login ─────────────────────────────────────────────────────────────────
 
-  /// Login dengan NIM, username, atau nomor HP + password.
-  /// User TIDAK perlu mengetik email.
+  /// Login dengan NIM, NIK, username, atau nomor HP + password.
+  /// User TIDAK perlu mengetik email. Mendukung berbagai variasi format nomor HP
+  /// (`08...`, `628...`, `+628...`, atau tanpa awalan 0) maupun NIM mahasiswa.
   Future<UserModel> login(String identifier, String password) async {
-    // 1. Normalisasi identifier
+    final trimmed = identifier.trim().toLowerCase();
     final normalized = normalizeIdentifier(identifier);
+    final digitsOnly = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
 
-    // 2. Baca dokumen login_index/{identifier}
-    final indexDoc = await _loginIndex.doc(normalized).get();
-    if (!indexDoc.exists) {
+    // Kumpulkan kandidat kunci login_index agar NIM maupun format HP apapun tetap ketemu
+    final candidates = <String>[normalized];
+    if (trimmed.isNotEmpty && !candidates.contains(trimmed)) {
+      candidates.add(trimmed);
+    }
+    if (digitsOnly.isNotEmpty) {
+      if (!candidates.contains(digitsOnly)) candidates.add(digitsOnly);
+      if (digitsOnly.startsWith('0') && digitsOnly.length >= 9) {
+        final with62 = '62${digitsOnly.substring(1)}';
+        if (!candidates.contains(with62)) candidates.add(with62);
+      } else if (digitsOnly.startsWith('62') && digitsOnly.length >= 10) {
+        final with0 = '0${digitsOnly.substring(2)}';
+        if (!candidates.contains(with0)) candidates.add(with0);
+      } else if (digitsOnly.startsWith('8') && digitsOnly.length >= 9) {
+        final with62 = '62$digitsOnly';
+        final with0 = '0$digitsOnly';
+        if (!candidates.contains(with62)) candidates.add(with62);
+        if (!candidates.contains(with0)) candidates.add(with0);
+      }
+    }
+
+    DocumentSnapshot<Map<String, dynamic>>? foundDoc;
+    for (final key in candidates) {
+      final snap = await _loginIndex.doc(key).get();
+      if (snap.exists) {
+        foundDoc = snap;
+        break;
+      }
+    }
+
+    if (foundDoc == null || !foundDoc.exists) {
       throw Exception('NIM/username/nomor HP tidak terdaftar.');
     }
-    final indexData = indexDoc.data()!;
+    final indexData = foundDoc.data()!;
     final email = indexData['email'] as String;
 
     // 3. signInWithEmailAndPassword

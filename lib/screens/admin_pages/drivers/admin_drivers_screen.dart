@@ -5,6 +5,7 @@ import '../../../models/user_model.dart';
 import '../../../services/admin_service.dart';
 import '../../../services/fare_pricing_service.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 import '../admin_theme.dart';
 import '../merchants/admin_merchant_management_screen.dart';
 import '../verification/driver_verification_screen.dart';
@@ -60,24 +61,20 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
     try {
       final count = await _adminService.seedSampleDriversIfEmpty();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(count > 0
-                ? 'Berhasil mengisi $count data pengguna (Mahasiswa & Driver) ke Firebase!'
-                : 'Data pengguna sudah ada di Firebase.'),
-            backgroundColor: Colors.green,
-            behavior: SnackBarBehavior.floating,
-          ),
+        await AppPopupDialog.showSuccess(
+          context,
+          title: count > 0 ? 'Data Berhasil Diisi' : 'Data Sudah Tersedia',
+          message: count > 0
+              ? 'Berhasil mengisi $count data pengguna (Mahasiswa & Driver) ke Firebase.'
+              : 'Data pengguna sudah tersedia di Firebase.',
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal mengisi data: $e'),
-            backgroundColor: Colors.red,
-            behavior: SnackBarBehavior.floating,
-          ),
+        await AppPopupDialog.showError(
+          context,
+          title: 'Gagal Mengisi Data',
+          message: 'Terjadi kendala saat mengisi data: $e',
         );
       }
     } finally {
@@ -93,18 +90,18 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
       try {
         await _adminService.updateDriverActiveStatus(user.uid, true);
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Akun $name berhasil diaktifkan kembali.'),
-              backgroundColor: Colors.green,
-              behavior: SnackBarBehavior.floating,
-            ),
+          await AppPopupDialog.showSuccess(
+            context,
+            title: 'Akun Diaktifkan',
+            message: 'Akun $name berhasil diaktifkan kembali.',
           );
         }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Gagal update: $e'), backgroundColor: Colors.red),
+          await AppPopupDialog.showError(
+            context,
+            title: 'Gagal Memperbarui Akun',
+            message: 'Tidak dapat mengaktifkan akun: $e',
           );
         }
       }
@@ -126,18 +123,18 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                 try {
                   await _adminService.updateDriverActiveStatus(user.uid, false);
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Akun $name berhasil di-suspend.'),
-                        backgroundColor: Colors.red,
-                        behavior: SnackBarBehavior.floating,
-                      ),
+                    await AppPopupDialog.showWarning(
+                      context,
+                      title: 'Akun Di-Suspend',
+                      message: 'Akun $name berhasil dibekukan sementara.',
                     );
                   }
                 } catch (e) {
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Gagal update: $e'), backgroundColor: Colors.red),
+                    await AppPopupDialog.showError(
+                      context,
+                      title: 'Gagal Memperbarui Akun',
+                      message: 'Tidak dapat memproses suspend akun: $e',
                     );
                   }
                 }
@@ -461,8 +458,12 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                         icon: const Icon(Icons.phone_outlined, size: 18),
                         label: const Text('Hubungi', style: TextStyle(fontWeight: FontWeight.bold)),
                         onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Menghubungi ${user.phone ?? user.email}...')),
+                          AppPopupDialog.showInfo(
+                            context,
+                            title: 'Kontak Pengguna',
+                            message:
+                                'Hubungi ${user.name} melalui ${user.phone ?? user.email}.',
+                            icon: Icons.phone_outlined,
                           );
                         },
                         style: ElevatedButton.styleFrom(
@@ -622,29 +623,30 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
           status: newStatus,
         );
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              newStatus == 'approved'
-                  ? '${user.name} disetujui dan sekarang BISA NARIK!'
-                  : (newStatus == 'rejected'
-                      ? 'Pendaftaran ${user.name} ditolak.'
-                      : 'Izin narik ${user.name} diubah ke Menunggu Persetujuan.'),
-            ),
-            backgroundColor: newStatus == 'approved'
-                ? AdminTheme.primaryDeep
-                : (newStatus == 'rejected' ? Colors.red : Colors.orange.shade800),
-            behavior: SnackBarBehavior.floating,
-          ),
+        await AppPopupDialog.showStatusUpdate(
+          context,
+          badgeText: 'IZIN NARIK DRIVER',
+          title: newStatus == 'approved'
+              ? 'Driver Disetujui'
+              : (newStatus == 'rejected'
+                  ? 'Pendaftaran Ditolak'
+                  : 'Status Diperbarui'),
+          message: newStatus == 'approved'
+              ? '${user.name} telah disetujui dan sekarang BISA NARIK / mengambil tumpangan.'
+              : (newStatus == 'rejected'
+                  ? 'Pendaftaran ${user.name} ditolak.'
+                  : 'Izin narik ${user.name} diubah ke Menunggu Persetujuan.'),
+          accentColor: newStatus == 'approved'
+              ? AdminTheme.primaryDeep
+              : (newStatus == 'rejected' ? Colors.red : Colors.orange.shade800),
+          buttonText: 'Oke',
         );
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Gagal mengubah status izin narik: $e'),
-              backgroundColor: Colors.red,
-              behavior: SnackBarBehavior.floating,
-            ),
+          await AppPopupDialog.showError(
+            context,
+            title: 'Gagal Mengubah Status',
+            message: 'Tidak dapat mengubah status izin narik: $e',
           );
         }
       }
@@ -882,13 +884,11 @@ class _AdminDriversScreenState extends State<AdminDriversScreen>
                       if (val == null || val <= 0) return;
                       await FarePricingService.setAccountCustomFare(user.uid, val);
                       if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Harga ${FarePricingService.formatRupiah(val)}/km berhasil diterapkan ke akun ${user.name}!',
-                            ),
-                            backgroundColor: Colors.green,
-                          ),
+                        await AppPopupDialog.showSuccess(
+                          context,
+                          title: 'Tarif Khusus Diterapkan',
+                          message:
+                              'Tarif ${FarePricingService.formatRupiah(val)}/km berhasil diterapkan ke akun ${user.name}.',
                         );
                       }
                     },

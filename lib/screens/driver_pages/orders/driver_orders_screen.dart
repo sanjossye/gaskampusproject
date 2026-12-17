@@ -104,7 +104,6 @@ class _DriverOrdersScreenState extends State<DriverOrdersScreen>
         .toLowerCase();
     if (raw.contains('makan') || raw.contains('food')) return 'GasMakan';
     if (raw.contains('titip')) return 'GasTitip';
-    if (raw.contains('car') || raw.contains('mobil')) return 'GasCar';
     return 'GasRide';
   }
 
@@ -523,6 +522,13 @@ class _DriverOrdersScreenState extends State<DriverOrdersScreen>
                           passengerId: (order['passengerId'] ?? '').toString(),
                           initiallyArrived: currentStatus == 'arrived',
                           initialStatus: currentStatus,
+                          serviceType:
+                              (order['serviceType'] ?? 'antar').toString(),
+                          itemsDescription:
+                              (order['items'] ?? '').toString().trim().isEmpty
+                                  ? null
+                                  : (order['items'] ?? '').toString().trim(),
+                          driverRole: 'driver_kampus',
                         ),
                       ),
                     );

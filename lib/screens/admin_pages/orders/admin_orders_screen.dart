@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../widgets/app_popup_dialog.dart';
 import '../admin_theme.dart';
 
 const Color kPrimary = AdminTheme.primary;
@@ -168,12 +169,11 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
                   order['isIssue'] = false;
                 });
                 Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Order ${order['id']} dibatalkan & dana direfund ke saldo pemesan.'),
-                    backgroundColor: Colors.red,
-                    behavior: SnackBarBehavior.floating,
-                  ),
+                AppPopupDialog.showWarning(
+                  context,
+                  title: 'Order Dibatalkan & Direfund',
+                  message:
+                      'Order ${order['id']} telah dibatalkan dan dana dikembalikan ke saldo pemesan.',
                 );
               },
               style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
@@ -187,12 +187,10 @@ class _AdminOrdersScreenState extends State<AdminOrdersScreen> {
                   order['isIssue'] = false;
                 });
                 Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Kendala order ${order['id']} diselesaikan.'),
-                    backgroundColor: Colors.green,
-                    behavior: SnackBarBehavior.floating,
-                  ),
+                AppPopupDialog.showSuccess(
+                  context,
+                  title: 'Kendala Order Diselesaikan',
+                  message: 'Kendala pada order ${order['id']} telah ditandai selesai.',
                 );
               },
               style: ElevatedButton.styleFrom(backgroundColor: kPrimary, foregroundColor: Colors.black),

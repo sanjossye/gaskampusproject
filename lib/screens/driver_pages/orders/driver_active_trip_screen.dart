@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'driver_trip_complete_screen.dart';
 import '../../../services/map_route_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 
 const Color kGojekGreen = Color(0xFF68CD5C);
 const Color kGojekNeon = Color(0xFFC1F637);
@@ -424,14 +425,14 @@ class _DriverActiveTripScreenState extends State<DriverActiveTripScreen>
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton(
-                        onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Perjalanan Selesai! Menampilkan Ringkasan.',
-                              ),
-                            ),
+                        onPressed: () async {
+                          await AppPopupDialog.showOrderCompleted(
+                            context,
+                            title: 'Perjalanan Selesai!',
+                            message: 'Menampilkan ringkasan perjalanan dan pendapatan Anda.',
+                            buttonText: 'Lihat Ringkasan',
                           );
+                          if (!context.mounted) return;
                           Navigator.pushReplacement(
                             context,
                             MaterialPageRoute(

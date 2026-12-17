@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../../../services/student_driver_schedule_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 import '../../main_pages/jadwal_kuliah_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
@@ -24,8 +25,6 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
   late int _displayMonth;
   late int _displayYear;
   bool _isCalendarExpanded = false;
-  bool _showSearch = false;
-  final TextEditingController _searchCtrl = TextEditingController();
   Timer? _clockTimer;
   Stream<List<CourseScheduleItem>>? _schedulesStream;
 
@@ -100,7 +99,6 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
   @override
   void dispose() {
     _clockTimer?.cancel();
-    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -124,23 +122,18 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
     try {
       await StudentDriverScheduleService.addSchedule(uid, result);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Kelas "${result.courseName}" (${result.dayName}, ${result.startTime}–${result.endTime}) ditambahkan.',
-          ),
-          backgroundColor: const Color(0xFF16A34A),
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showSuccess(
+        context,
+        title: 'Jadwal Kelas Ditambahkan',
+        message:
+            'Kelas "${result.courseName}" (${result.dayName}, ${result.startTime}–${result.endTime}) berhasil disimpan ke jadwal kuliah Anda.',
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal menyimpan jadwal: $e'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Menyimpan Jadwal',
+        message: 'Terjadi kendala saat menyimpan jadwal kuliah: $e',
       );
     }
   }
@@ -177,20 +170,17 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
     try {
       await StudentDriverScheduleService.deleteSchedule(uid, item.id);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Kelas "${item.courseName}" dihapus.'),
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showSuccess(
+        context,
+        title: 'Jadwal Kelas Dihapus',
+        message: 'Kelas "${item.courseName}" telah dihapus dari jadwal kuliah Anda.',
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal menghapus jadwal: $e'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Menghapus Jadwal',
+        message: 'Terjadi kendala saat menghapus jadwal kuliah: $e',
       );
     }
   }
@@ -501,7 +491,6 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
     final today = DateTime.now();
     final isSelectedToday = _isSameDate(_selectedDate, today);
     final selectedDayName = _weekdayFull[_selectedDate.weekday];
-    final searchQ = _searchCtrl.text.trim().toLowerCase();
 
     return Container(
       color: bgColor,
@@ -512,7 +501,7 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
             final allSchedules = snapshot.data ?? StudentScheduleStore.items;
             final activeWeekdays = allSchedules.map((e) => e.dayOfWeek).toSet();
 
-            final dayClassesRaw = allSchedules
+            final dayClasses = allSchedules
                 .where((c) => c.dayOfWeek == _selectedDate.weekday)
                 .toList()
               ..sort(
@@ -522,15 +511,8 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
                     ),
               );
 
-            final dayClasses = searchQ.isEmpty
-                ? dayClassesRaw
-                : dayClassesRaw.where((c) {
-                    return c.courseName.toLowerCase().contains(searchQ) ||
-                        c.locationLabel.toLowerCase().contains(searchQ);
-                  }).toList();
-
             final rideWindows = StudentDriverScheduleService.computeRideWindows(
-              dayClassesRaw,
+              dayClasses,
               selectedWeekday: _selectedDate.weekday,
             );
 
@@ -563,19 +545,6 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Cari mata kuliah',
-                        onPressed: () {
-                          setState(() {
-                            _showSearch = !_showSearch;
-                            if (!_showSearch) _searchCtrl.clear();
-                          });
-                        },
-                        icon: Icon(
-                          _showSearch ? Icons.close_rounded : Icons.search,
-                          color: textColor,
-                        ),
-                      ),
-                      IconButton(
                         tooltip: 'Tambah kelas',
                         onPressed: _openAddScheduleDialog,
                         icon: Container(
@@ -594,33 +563,6 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
                     ],
                   ),
                 ),
-
-                if (_showSearch)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                    child: TextField(
-                      controller: _searchCtrl,
-                      autofocus: true,
-                      style: TextStyle(color: textColor, fontSize: 14),
-                      onChanged: (_) => setState(() {}),
-                      decoration: InputDecoration(
-                        hintText: 'Cari nama mata kuliah atau ruangan...',
-                        hintStyle: TextStyle(color: textMuted, fontSize: 13),
-                        prefixIcon: Icon(Icons.search, color: textMuted, size: 19),
-                        filled: true,
-                        fillColor: mutedBg,
-                        isDense: true,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide(color: borderColor),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide(color: borderColor),
-                        ),
-                      ),
-                    ),
-                  ),
 
                 Expanded(
                   child: SingleChildScrollView(
@@ -805,9 +747,7 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
                                 ),
                                 const SizedBox(height: 10),
                                 Text(
-                                  searchQ.isNotEmpty
-                                      ? 'Tidak ada kelas yang cocok dengan "$searchQ"'
-                                      : 'Tidak ada jadwal kuliah di hari $selectedDayName',
+                                  'Tidak ada jadwal kuliah di hari $selectedDayName',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
                                     color: textColor,
@@ -827,8 +767,7 @@ class _DriverJadwalScreenState extends State<DriverJadwalScreen> {
                                     height: 1.4,
                                   ),
                                 ),
-                                if (_selectedDate.weekday <= 5 &&
-                                    searchQ.isEmpty) ...[
+                                if (_selectedDate.weekday <= 5) ...[
                                   const SizedBox(height: 14),
                                   ElevatedButton.icon(
                                     onPressed: _openAddScheduleDialog,

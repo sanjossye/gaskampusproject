@@ -1279,16 +1279,7 @@ class _GasKampusLiveMapState extends State<GasKampusLiveMap> {
     final coordText =
         '${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)}';
     final resultText = matched != null ? 'Zona $matched' : 'di luar kampus';
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text('DEBUG: $coordText → $resultText'),
-        duration: const Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    debugPrint('ZONE DEBUG: $coordText → $resultText');
   }
 
   @override

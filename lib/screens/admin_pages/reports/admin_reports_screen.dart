@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../widgets/app_popup_dialog.dart';
 import '../admin_theme.dart';
 
 const Color kPrimary = AdminTheme.primary;
@@ -162,8 +163,11 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                           report['statusLabel'] = 'Investigasi';
                         });
                         Navigator.pop(ctx);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Laporan ${report['id']} dipindahkan ke status Investigasi.')),
+                        AppPopupDialog.showInfo(
+                          context,
+                          title: 'Status Laporan Diperbarui',
+                          message:
+                              'Laporan ${report['id']} dipindahkan ke status Investigasi.',
                         );
                       },
                       style: OutlinedButton.styleFrom(
@@ -182,11 +186,10 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                           report['statusLabel'] = 'Selesai';
                         });
                         Navigator.pop(ctx);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Laporan ${report['id']} diselesaikan.'),
-                            backgroundColor: Colors.green,
-                          ),
+                        AppPopupDialog.showSuccess(
+                          context,
+                          title: 'Laporan Diselesaikan',
+                          message: 'Laporan ${report['id']} telah ditandai selesai.',
                         );
                       },
                       style: ElevatedButton.styleFrom(

@@ -13,6 +13,7 @@ import '../services/map_route_service.dart';
 import '../services/merchant_service.dart';
 import '../services/notification_service.dart';
 import '../services/zone_service.dart';
+import '../widgets/app_popup_dialog.dart';
 import 'driver_pages/home/driver_home_screen.dart';
 import 'driver_umum_pages/driver_umum_home_screen.dart';
 import 'main_pages/jadwal_kuliah_screen.dart';
@@ -1124,9 +1125,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   void _showSnack(String msg, Color color) {
     if (!mounted) return;
-    ScaffoldMessenger.of(
+    final isError = color == Colors.red || color == Colors.redAccent;
+    final isSuccess = color == Colors.green;
+    AppPopupDialog.showInfo(
       context,
-    ).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+      title: isError
+          ? 'Pendaftaran Belum Berhasil'
+          : (isSuccess ? 'Berhasil' : 'Informasi Pendaftaran'),
+      message: msg,
+      icon: isError
+          ? Icons.error_outline_rounded
+          : (isSuccess
+              ? Icons.check_circle_rounded
+              : Icons.info_outline_rounded),
+      accentColor: color,
+    );
   }
 
   // ─── Jadwal Kuliah ──────────────────────────────────────────────────────────

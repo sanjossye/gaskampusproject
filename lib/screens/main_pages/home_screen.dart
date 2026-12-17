@@ -6,9 +6,11 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
 import '../../models/user_model.dart';
+import '../../models/voucher_model.dart';
 import '../../services/map_route_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/ride_dispatch_service.dart';
+import '../../services/voucher_service.dart';
 import '../../widgets/gas_faces.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import '../wallet_screen.dart';
@@ -70,6 +72,9 @@ class _HomeScreenState extends State<HomeScreen>
 
   /// Tujuan yang dipilih otomatis (mis. dari Jadwal Kuliah atau Radar).
   String? _presetDestination;
+
+  /// Voucher yang dipilih dari Tab "Voucher Saya" agar otomatis terpasang di layanan Antar.
+  VoucherModel? _presetVoucher;
 
   late final AnimationController _fadeCtrl;
   late final Animation<double> _fadeAnim;
@@ -202,6 +207,54 @@ class _HomeScreenState extends State<HomeScreen>
     });
   }
 
+  Future<void> _handleUseVoucherFromPromo(VoucherModel voucher) async {
+    final cat = voucher.category.toUpperCase();
+    if (cat == 'MAKAN') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => FoodMerchantsScreen(initialVoucher: voucher),
+        ),
+      );
+      return;
+    }
+    if (cat == 'TITIP') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              ServiceOrderScreen(serviceType: 'titip', initialVoucher: voucher),
+        ),
+      );
+      return;
+    }
+    if (cat == 'DOMPET') {
+      final beforeBal = _walletBalance;
+      final afterBal = await showTopUpModal(context);
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (afterBal != null && afterBal > beforeBal && uid != null) {
+        final topUpAmt = afterBal - beforeBal;
+        final saved = VoucherService.calculateDiscount(voucher, topUpAmt);
+        if (saved > 0) {
+          await VoucherService.redeemVoucher(
+            uid: uid,
+            voucher: voucher,
+            savedAmount: saved,
+            serviceLabel: 'Top Up GasPay',
+            note: 'Bonus / Cashback Top Up saldo GasPay',
+          );
+        }
+      }
+      return;
+    }
+    // ANTAR atau EVENT -> langsung ke layanan Antar (GasRide) dengan voucher terpasang
+    setState(() {
+      _presetVoucher = voucher;
+      _navIndex = 2;
+      _orderSignal++;
+    });
+  }
+
   void _openJadwalKuliahScreen() {
     Navigator.push(
       context,
@@ -274,13 +327,19 @@ class _HomeScreenState extends State<HomeScreen>
   // Body Router
   // ─────────────────────────────────────────────────────────────────────────
   Widget _buildBodyContent(Color tp, Color ts, bool isDark, Color border) {
-    if (_navIndex == 1) return const PromoScreen();
+    if (_navIndex == 1) {
+      return PromoScreen(onUseVoucher: _handleUseVoucherFromPromo);
+    }
     if (_navIndex == 2) {
       return pesanan.PesananScreen(
         openHistorySignal: _historySignal,
         openOrderSignal: _orderSignal,
         initialDestination: _presetDestination,
-        onBackToHome: () => setState(() => _navIndex = 0),
+        initialVoucher: _presetVoucher,
+        onBackToHome: () => setState(() {
+          _presetVoucher = null;
+          _navIndex = 0;
+        }),
       );
     }
     if (_navIndex == 3) {

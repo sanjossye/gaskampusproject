@@ -51,6 +51,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   String _verificationNote = '';
   bool _profileLoaded = false;
   bool _didInitialPresenceSync = false;
+  bool _isUpdatingOnline = false;
+  DateTime? _onlineToggleLockUntil;
   String? _boundDriverUid;
   String _driverAddress = '';
 
@@ -145,15 +147,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         _isActive = active;
         _verificationStatus = status;
         _verificationNote = note;
+        final isLocked = _isUpdatingOnline ||
+            (_onlineToggleLockUntil != null &&
+                DateTime.now().isBefore(_onlineToggleLockUntil!));
         if (!canDrive) {
           _isWorking = false;
-        } else if (data['isOnline'] is bool) {
+        } else if (!isLocked && data['isOnline'] is bool) {
           _isWorking = data['isOnline'] as bool;
         }
       });
       if (!_didInitialPresenceSync) {
         _didInitialPresenceSync = true;
-        _syncPresence();
+        if (_effectiveOnline) {
+          _syncPresence();
+        }
       } else if (!canDrive && data['isOnline'] == true) {
         // Hanya paksa offline sekali jika Firestore masih menandai online saat belum disetujui
         _syncPresence(force: true);
@@ -200,8 +207,21 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       _showApprovalRequiredDialog();
       return;
     }
-    setState(() => _isWorking = val);
-    await _syncPresence(force: true);
+    if (_isUpdatingOnline) return;
+    setState(() {
+      _isUpdatingOnline = true;
+      _isWorking = val;
+      // Kunci pembacaan ulang snapshot selama 5 detik agar pantulan data lama
+      // dari Firestore tidak membuat tombol status mati-hidup-mati-hidup.
+      _onlineToggleLockUntil = DateTime.now().add(const Duration(seconds: 5));
+    });
+    try {
+      await _syncPresence(force: true);
+    } finally {
+      if (mounted) {
+        setState(() => _isUpdatingOnline = false);
+      }
+    }
   }
 
   void _showApprovalRequiredDialog() {
@@ -276,7 +296,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final gps = await MapRouteService.getCurrentDriverPosition();
     if (!mounted) return;
     setState(() => _driverGps = gps.position);
-    _syncPresence();
+    if (_profileLoaded && _effectiveOnline) {
+      _syncPresence();
+    }
     try {
       final addr = await MapRouteService.reverseGeocodePosition(gps.position);
       if (mounted && addr.trim().isNotEmpty) {
@@ -1294,7 +1316,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                           Icon(Icons.radar_rounded, color: kPrimary, size: 22),
                           SizedBox(width: 8),
                           Text(
-                            'Peta Radar Kampus USU',
+                            'Peta Area Ramai Kampus USU',
                             style: TextStyle(
                               fontSize: 17,
                               fontWeight: FontWeight.bold,

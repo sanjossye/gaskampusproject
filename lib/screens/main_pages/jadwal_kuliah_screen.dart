@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../../widgets/app_popup_dialog.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kPrimaryDeep = Color(0xFF8DBF1A);
@@ -1050,13 +1051,11 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
     }
 
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Jadwal "${added.courseName}" (${added.dayName}) berhasil ditambahkan!',
-          ),
-          backgroundColor: Colors.green,
-        ),
+      await AppPopupDialog.showSuccess(
+        context,
+        title: 'Jadwal Kuliah Ditambahkan',
+        message:
+            'Jadwal "${added.courseName}" (${added.dayName}) berhasil disimpan.',
       );
     }
   }

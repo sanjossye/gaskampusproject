@@ -10,6 +10,9 @@ import '../../../services/map_route_service.dart';
 import '../../../services/rating_service.dart';
 import '../../../services/ride_dispatch_service.dart';
 import '../../../services/wallet_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
+import '../../driver_pages/home/driver_home_screen.dart';
+import '../driver_umum_home_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kPrimaryDeep = Color(0xFF65A30D);
@@ -34,6 +37,9 @@ class DriverUmumNavigationScreen extends StatefulWidget {
   final String? passengerId;
   final bool initiallyArrived;
   final String initialStatus;
+  final String serviceType;
+  final String? itemsDescription;
+  final String? driverRole;
 
   const DriverUmumNavigationScreen({
     super.key,
@@ -50,6 +56,9 @@ class DriverUmumNavigationScreen extends StatefulWidget {
     this.passengerId,
     this.initiallyArrived = false,
     this.initialStatus = 'onPickup',
+    this.serviceType = 'antar',
+    this.itemsDescription,
+    this.driverRole,
   });
 
   @override
@@ -98,6 +107,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
   bool get _isOnTrip => _status == 'onTrip';
   bool get _isArrived => _status == 'arrived';
   bool get _isCompleted => _status == 'completed';
+  bool get _isTitip => widget.serviceType == 'titip';
   LatLng get _activeTarget => _isOnTrip ? _dropoffLatLng : _pickupLatLng;
 
   String _normalizeStatus(String raw) {
@@ -182,14 +192,14 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
 
             if (nextStatus == 'cancelled') {
               _simulationTimer?.cancel();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Pesanan telah dibatalkan oleh penumpang.'),
-                  backgroundColor: Colors.orange,
-                  behavior: SnackBarBehavior.floating,
-                ),
-              );
-              Navigator.of(context).maybePop();
+              AppPopupDialog.showWarning(
+                context,
+                title: 'Pesanan Dibatalkan',
+                message:
+                    'Pesanan telah dibatalkan oleh pemesan. Anda dapat kembali menerima orderan berikutnya.',
+              ).then((_) {
+                _exitNavigationScreen();
+              });
               return;
             }
 
@@ -373,13 +383,13 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     }
 
     if (_isArrived) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Tekan "Mulai Antar ke Tujuan" terlebih dahulu untuk lanjut mengantar.',
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
+      AppPopupDialog.showInfo(
+        context,
+        title: 'Lanjut ke Tahap Antar',
+        message: _isTitip
+            ? 'Tekan tombol "Mulai Antar Barang" terlebih dahulu untuk memulai simulasi pengantaran.'
+            : 'Tekan tombol "Mulai Antar ke Tujuan" terlebih dahulu untuk lanjut mengantar.',
+        icon: Icons.directions_bike_rounded,
       );
       return;
     }
@@ -391,8 +401,10 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     }
 
     if (_simulationPath.length < 2) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Rute belum siap untuk disimulasikan.')),
+      AppPopupDialog.showWarning(
+        context,
+        title: 'Rute Belum Siap',
+        message: 'Rute perjalanan masih dimuat. Tunggu sejenak lalu coba lagi.',
       );
       return;
     }
@@ -413,16 +425,20 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
           _distanceKm = 0.0;
           _etaMinutes = 0;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              _isOnTrip
-                  ? 'Motor telah tiba di tujuan! Tekan tombol Selesai di bawah.'
-                  : 'Motor telah tiba di titik jemput! Ubah status ke Sudah Sampai.',
-            ),
-            backgroundColor: const Color(0xFF16A34A),
-            behavior: SnackBarBehavior.floating,
-          ),
+        AppPopupDialog.showStatusUpdate(
+          context,
+          badgeText: _isOnTrip ? 'TIBA DI TUJUAN' : 'TIBA DI LOKASI',
+          title: _isOnTrip
+              ? 'Sudah Tiba di Lokasi Tujuan'
+              : (_isTitip
+                  ? 'Sudah Tiba di Lokasi Pengambilan'
+                  : 'Sudah Tiba di Titik Jemput'),
+          message: _isOnTrip
+              ? 'Tekan tombol Selesai di bawah untuk menyelesaikan pesanan dan mencatat pendapatan.'
+              : (_isTitip
+                  ? 'Ambil barang titipan lalu perbarui status ke Sudah Tiba.'
+                  : 'Perbarui status ke Sudah Tiba agar penumpang mendapat notifikasi.'),
+          icon: Icons.location_on_rounded,
         );
         return;
       }
@@ -497,12 +513,10 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       destination: _activeTarget,
     );
     if (!mounted || launched) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Tidak dapat membuka Google Maps eksternal.'),
-        backgroundColor: Colors.orange,
-        behavior: SnackBarBehavior.floating,
-      ),
+    await AppPopupDialog.showWarning(
+      context,
+      title: 'Google Maps Tidak Tersedia',
+      message: 'Aplikasi tidak dapat membuka Google Maps eksternal di perangkat ini.',
     );
   }
 
@@ -543,14 +557,17 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
           _etaMinutes = 0;
         });
         _syncDriverLocationThrottled(force: true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Status diperbarui: Sudah tiba di titik jemput.',
-            ),
-            backgroundColor: Color(0xFF16A34A),
-            behavior: SnackBarBehavior.floating,
-          ),
+        await AppPopupDialog.showStatusUpdate(
+          context,
+          badgeText: 'STATUS DIPERBARUI',
+          title: _isTitip
+              ? 'Sudah Tiba di Lokasi Titip'
+              : 'Sudah Tiba di Titik Jemput',
+          message: _isTitip
+              ? 'Pemesan telah menerima pemberitahuan bahwa Anda sudah tiba untuk mengambil barang titipan.'
+              : 'Penumpang telah menerima pemberitahuan bahwa Anda sudah tiba di titik penjemputan.',
+          icon: Icons.where_to_vote_rounded,
+          buttonText: 'Lanjutkan',
         );
       } else if (targetStatus == 'onTrip') {
         _simulationTimer?.cancel();
@@ -561,14 +578,19 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         setState(() => _status = 'onTrip');
         await _prepareTripRouteAndBounds();
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Status diperbarui: Sedang mengantar penumpang ke tujuan.',
-            ),
-            backgroundColor: Color(0xFF16A34A),
-            behavior: SnackBarBehavior.floating,
-          ),
+        await AppPopupDialog.showStatusUpdate(
+          context,
+          badgeText: 'STATUS DIPERBARUI',
+          title: _isTitip
+              ? 'Mengantar Barang Titipan'
+              : 'Sedang Mengantar ke Tujuan',
+          message: _isTitip
+              ? 'Rute menuju ${widget.dropoffAddress} aktif. Antarkan barang titipan dengan aman hingga tujuan.'
+              : 'Rute menuju ${widget.dropoffAddress} aktif. Penumpang dapat memantau perjalanan secara langsung.',
+          icon: _isTitip
+              ? Icons.shopping_bag_rounded
+              : Icons.two_wheeler_rounded,
+          buttonText: 'Mulai Navigasi',
         );
       } else if (targetStatus == 'completed') {
         _simulationTimer?.cancel();
@@ -598,15 +620,63 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal memperbarui status: $e'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Memperbarui Status',
+        message: 'Status pesanan tidak dapat diperbarui saat ini: $e',
       );
     } finally {
       if (mounted) setState(() => _isUpdatingStatus = false);
+    }
+  }
+
+  bool _navigatingOut = false;
+
+  /// Kembali ke Beranda Driver secara pasti (baik saat tekan tombol kembali,
+  /// tombol "Kembali ke Beranda", maupun setelah dialog pesanan selesai).
+  /// Menggunakan `popUntil(isFirst)` agar dialog + layar navigasi tertutup
+  /// bersamaan secara atomik, dan otomatis fallback ke HomeScreen driver bila
+  /// tumpukan route kosong (`!canPop`).
+  Future<void> _exitNavigationScreen() async {
+    if (_navigatingOut || !mounted) return;
+    _navigatingOut = true;
+    _orderSub?.cancel();
+    _simulationTimer?.cancel();
+    _gpsSub?.cancel();
+
+    try {
+      final nav = Navigator.of(context, rootNavigator: true);
+      final isThisRouteFirst = ModalRoute.of(context)?.isFirst ?? false;
+      if (!isThisRouteFirst && nav.canPop()) {
+        nav.popUntil((route) => route.isFirst);
+        return;
+      }
+
+      // Fallback darurat bila layar ini menjadi root route: langsung arahkan ke Beranda Driver.
+      String resolvedRole = (widget.driverRole ?? '').trim();
+      if (resolvedRole.isEmpty) {
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null) {
+          try {
+            final snap = await FirebaseFirestore.instance
+                .collection('users')
+                .doc(uid)
+                .get()
+                .timeout(const Duration(seconds: 3));
+            resolvedRole = (snap.data()?['role'] ?? '').toString().trim();
+          } catch (_) {}
+        }
+      }
+      if (!mounted) return;
+      final Widget targetHome = resolvedRole == 'driver_kampus'
+          ? const DriverHomeScreen()
+          : const DriverUmumHomeScreen();
+      Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => targetHome),
+        (_) => false,
+      );
+    } finally {
+      if (mounted) _navigatingOut = false;
     }
   }
 
@@ -616,16 +686,24 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     final tp = isDark ? Colors.white : const Color(0xFF0F172A);
     final ts = isDark ? Colors.white70 : const Color(0xFF64748B);
     int selectedPassengerStars = 0;
+    bool isSavingRating = false;
+    bool exitedFromButton = false;
 
     await showDialog<void>(
       context: context,
-      barrierDismissible: false,
+      barrierDismissible: true,
       builder: (ctx) => StatefulBuilder(
         builder: (dlgCtx, setDlg) => Dialog(
           backgroundColor: bg,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 22,
+            vertical: 24,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(22, 22, 22, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -643,7 +721,8 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  'Perjalanan Selesai!',
+                  _isTitip ? 'Pesanan GasTitip Selesai!' : 'Perjalanan Selesai!',
+                  textAlign: TextAlign.center,
                   style: TextStyle(
                     color: tp,
                     fontSize: 19,
@@ -652,8 +731,12 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '${widget.passengerName} telah diantar ke ${widget.dropoffAddress}',
+                  _isTitip
+                      ? 'Barang titipan untuk ${widget.passengerName} telah tiba di ${widget.dropoffAddress}'
+                      : '${widget.passengerName} telah diantar ke ${widget.dropoffAddress}',
                   textAlign: TextAlign.center,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: ts, fontSize: 12.5, height: 1.4),
                 ),
                 const SizedBox(height: 16),
@@ -670,7 +753,9 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                     children: [
                       Text(
                         settlement.isCash
-                            ? 'TERIMA TUNAI DARI PENUMPANG'
+                            ? (_isTitip
+                                ? 'TERIMA TUNAI DARI PEMESAN'
+                                : 'TERIMA TUNAI DARI PENUMPANG')
                             : 'PENDAPATAN BERSIH MASUK GASPAY',
                         style: TextStyle(
                           color: ts,
@@ -704,7 +789,9 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                 if ((widget.passengerId ?? '').trim().isNotEmpty) ...[
                   const SizedBox(height: 14),
                   Text(
-                    'Beri Rating Penumpang (Opsional)',
+                    _isTitip
+                        ? 'Beri Rating Pemesan (Opsional)'
+                        : 'Beri Rating Penumpang (Opsional)',
                     style: TextStyle(
                       color: ts,
                       fontSize: 11.5,
@@ -727,8 +814,9 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                           color: active ? Colors.amber : ts,
                           size: 30,
                         ),
-                        onPressed: () =>
-                            setDlg(() => selectedPassengerStars = star),
+                        onPressed: isSavingRating
+                            ? null
+                            : () => setDlg(() => selectedPassengerStars = star),
                       );
                     }),
                   ),
@@ -738,20 +826,26 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                   width: double.infinity,
                   height: 48,
                   child: ElevatedButton(
-                    onPressed: () async {
-                      final pId = (widget.passengerId ?? '').trim();
-                      if (selectedPassengerStars > 0 && pId.isNotEmpty) {
-                        try {
-                          await RatingService().rateUser(
-                            targetUid: pId,
-                            score: selectedPassengerStars.toDouble(),
-                            orderId: widget.orderId,
-                            raterRole: 'driver',
-                          );
-                        } catch (_) {}
-                      }
-                      if (ctx.mounted) Navigator.of(ctx).pop();
-                    },
+                    onPressed: isSavingRating
+                        ? null
+                        : () async {
+                            setDlg(() => isSavingRating = true);
+                            final pId = (widget.passengerId ?? '').trim();
+                            if (selectedPassengerStars > 0 && pId.isNotEmpty) {
+                              try {
+                                await RatingService()
+                                    .rateUser(
+                                      targetUid: pId,
+                                      score: selectedPassengerStars.toDouble(),
+                                      orderId: widget.orderId,
+                                      raterRole: 'driver',
+                                    )
+                                    .timeout(const Duration(seconds: 3));
+                              } catch (_) {}
+                            }
+                            exitedFromButton = true;
+                            await _exitNavigationScreen();
+                          },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: kPrimary,
                       foregroundColor: const Color(0xFF0A0F02),
@@ -760,10 +854,22 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                         borderRadius: BorderRadius.circular(99),
                       ),
                     ),
-                    child: const Text(
-                      'Selesai & Kembali ke Beranda',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                    ),
+                    child: isSavingRating
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              color: Color(0xFF0A0F02),
+                            ),
+                          )
+                        : const Text(
+                            'Selesai & Kembali ke Beranda',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
                   ),
                 ),
               ],
@@ -773,47 +879,61 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       ),
     );
 
-    if (mounted) {
-      Navigator.of(context).maybePop();
+    if (!exitedFromButton && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _exitNavigationScreen();
+      });
     }
   }
 
   String get _topPillLabel {
     switch (_status) {
       case 'arrived':
-        return 'Sudah Tiba di Titik Jemput';
+        return _isTitip ? 'Tiba di Lokasi Titip' : 'Sudah Tiba di Titik Jemput';
       case 'onTrip':
-        return 'Mengantar · ${_distanceKm.toStringAsFixed(1)} km';
+        return _isTitip
+            ? 'Antar Titipan · ${_distanceKm.toStringAsFixed(1)} km'
+            : 'Mengantar · ${_distanceKm.toStringAsFixed(1)} km';
       case 'completed':
-        return 'Perjalanan Selesai';
+        return _isTitip ? 'GasTitip Selesai' : 'Perjalanan Selesai';
       default:
-        return 'Menjemput · ${_distanceKm.toStringAsFixed(1)} km';
+        return _isTitip
+            ? 'Ambil Titipan · ${_distanceKm.toStringAsFixed(1)} km'
+            : 'Menjemput · ${_distanceKm.toStringAsFixed(1)} km';
     }
   }
 
   String get _statusHeadline {
     switch (_status) {
       case 'arrived':
-        return 'Sudah Tiba di Titik Jemput';
+        return _isTitip
+            ? 'Sudah Tiba di Lokasi Titip'
+            : 'Sudah Tiba di Titik Jemput';
       case 'onTrip':
-        return 'Sedang Mengantar ke Tujuan';
+        return _isTitip
+            ? 'Sedang Mengantar Barang Titipan'
+            : 'Sedang Mengantar ke Tujuan';
       case 'completed':
-        return 'Perjalanan Selesai';
+        return _isTitip ? 'Pesanan GasTitip Selesai' : 'Perjalanan Selesai';
       default:
-        return 'Menuju Lokasi Jemput';
+        return _isTitip ? 'Menuju Lokasi Ambil Barang' : 'Menuju Lokasi Jemput';
     }
   }
 
   String get _primaryActionLabel {
     switch (_status) {
       case 'arrived':
-        return 'Mulai Antar ke Tujuan';
+        return _isTitip ? 'Mulai Antar Barang' : 'Mulai Antar ke Tujuan';
       case 'onTrip':
-        return 'Selesai · Sudah Sampai Tujuan';
+        return _isTitip
+            ? 'Selesai · Barang Diterima Tujuan'
+            : 'Selesai · Sudah Sampai Tujuan';
       case 'completed':
         return 'Kembali ke Beranda';
       default:
-        return 'Saya Sudah Sampai di Titik Jemput';
+        return _isTitip
+            ? 'Saya Sudah Tiba di Lokasi Ambil'
+            : 'Saya Sudah Sampai di Titik Jemput';
     }
   }
 
@@ -934,7 +1054,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                           _buildTopNavButton(
                             icon: Icons.arrow_back_rounded,
                             isDark: isDark,
-                            onTap: () => Navigator.of(context).maybePop(),
+                            onTap: _exitNavigationScreen,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -1128,9 +1248,11 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      _isOnTrip
+                      (_isOnTrip || _isCompleted)
                           ? 'Tujuan: ${widget.dropoffAddress}'
-                          : 'Jemput: ${widget.pickupAddress}',
+                          : (_isTitip
+                              ? 'Ambil: ${widget.pickupAddress}'
+                              : 'Jemput: ${widget.pickupAddress}'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1263,6 +1385,20 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                           fontWeight: FontWeight.w600,
                         ),
                       ),
+                      if (_isTitip &&
+                          (widget.itemsDescription ?? '').isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          'Titipan: ${widget.itemsDescription}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFF3B82F6),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1297,7 +1433,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                   ? null
                   : () {
                       if (_isCompleted) {
-                        Navigator.of(context).maybePop();
+                        _exitNavigationScreen();
                       } else {
                         _updateStatus(_nextPrimaryStatus);
                       }
@@ -1397,20 +1533,23 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     required bool isDark,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: isDark ? const Color(0xFF181E10) : Colors.white,
-      shape: const CircleBorder(),
-      elevation: 3,
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: SizedBox(
-          width: 42,
-          height: 42,
-          child: Icon(
-            icon,
-            color: isDark ? Colors.white : const Color(0xFF0F172A),
-            size: 21,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Material(
+        color: isDark ? const Color(0xFF181E10) : Colors.white,
+        shape: const CircleBorder(),
+        elevation: 3,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 42,
+            height: 42,
+            child: Icon(
+              icon,
+              color: isDark ? Colors.white : const Color(0xFF0F172A),
+              size: 21,
+            ),
           ),
         ),
       ),

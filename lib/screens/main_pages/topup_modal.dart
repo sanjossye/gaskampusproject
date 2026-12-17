@@ -2,13 +2,32 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../services/wallet_service.dart';
-import '../payment_success_screen.dart';
+import '../../widgets/app_popup_dialog.dart';
 import 'service_order_screen.dart';
 
 // Palet sinkronisasi minimum
 const Color kPrimary = Color(0xFFC0F637);
 const Color kBgDark = Color(0xFF1D2210);
 const Color kCardDark = Color(0xFF1C2414);
+
+const List<String> kTopUpBankList = [
+  'BCA',
+  'BRI',
+  'BNI',
+  'Mandiri',
+  'BSI',
+  'Bank Sumut',
+];
+
+const List<String> kTopUpEWalletList = [
+  'DANA',
+  'GoPay',
+];
+
+const List<String> kTopUpMinimarketList = [
+  'Indomaret',
+  'Alfamart',
+];
 
 Future<int?> showTopUpModal(BuildContext context) async {
   final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -18,7 +37,11 @@ Future<int?> showTopUpModal(BuildContext context) async {
   final border = isDark ? const Color(0xFF2A3518) : const Color(0xFFE2E8F0);
 
   final amountCtrl = TextEditingController(text: '50000');
-  String selectedMethod = 'QRIS';
+  final phoneOrAccCtrl = TextEditingController();
+  String selectedMethod = 'M-Banking';
+  String selectedBank = 'BCA';
+  String selectedEWallet = 'DANA';
+  String selectedMinimarket = 'Indomaret';
   bool isLoading = false;
   String? errorMessage;
   const quickAmounts = [25000, 50000, 100000, 200000];
@@ -30,14 +53,25 @@ Future<int?> showTopUpModal(BuildContext context) async {
     builder: (modalCtx) {
       return StatefulBuilder(
         builder: (sheetCtx, setModalState) {
+          String activeProvider() {
+            if (selectedMethod == 'M-Banking') return 'Bank $selectedBank';
+            if (selectedMethod == 'E-Wallet') return selectedEWallet;
+            return selectedMinimarket;
+          }
+
           return Container(
             padding: EdgeInsets.only(
               top: 12,
-              bottom: MediaQuery.of(sheetCtx).viewInsets.bottom + MediaQuery.of(sheetCtx).padding.bottom + 24,
+              bottom:
+                  MediaQuery.of(sheetCtx).viewInsets.bottom +
+                  MediaQuery.of(sheetCtx).padding.bottom +
+                  24,
             ),
             decoration: BoxDecoration(
               color: bg,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
+              ),
             ),
             child: SingleChildScrollView(
               child: Column(
@@ -66,7 +100,11 @@ Future<int?> showTopUpModal(BuildContext context) async {
                         Expanded(
                           child: Text(
                             'Isi Saldo GasPay',
-                            style: TextStyle(color: tp, fontSize: 18, fontWeight: FontWeight.bold),
+                            style: TextStyle(
+                              color: tp,
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
                         InkWell(
@@ -74,7 +112,9 @@ Future<int?> showTopUpModal(BuildContext context) async {
                           child: Container(
                             padding: const EdgeInsets.all(6),
                             decoration: BoxDecoration(
-                              color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05),
+                              color: isDark
+                                  ? Colors.white10
+                                  : Colors.black.withValues(alpha: 0.05),
                               shape: BoxShape.circle,
                             ),
                             child: Icon(Icons.close_rounded, color: tp, size: 20),
@@ -97,12 +137,20 @@ Future<int?> showTopUpModal(BuildContext context) async {
                           children: quickAmounts.map((val) {
                             final isSel = amountCtrl.text == '$val';
                             return InkWell(
-                              onTap: () => setModalState(() => amountCtrl.text = '$val'),
+                              onTap: () =>
+                                  setModalState(() => amountCtrl.text = '$val'),
                               borderRadius: BorderRadius.circular(10),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
                                 decoration: BoxDecoration(
-                                  color: isSel ? kPrimary : (isDark ? Colors.white10 : Colors.grey[100]),
+                                  color: isSel
+                                      ? kPrimary
+                                      : (isDark
+                                            ? Colors.white10
+                                            : Colors.grey[100]),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 child: Text(
@@ -121,55 +169,252 @@ Future<int?> showTopUpModal(BuildContext context) async {
                         TextField(
                           controller: amountCtrl,
                           keyboardType: TextInputType.number,
-                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                          style: TextStyle(color: tp, fontWeight: FontWeight.bold, fontSize: 16),
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          style: TextStyle(
+                            color: tp,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
                           decoration: InputDecoration(
                             prefixText: 'Rp ',
                             hintText: 'Nominal Top Up',
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
                           ),
                           onChanged: (_) => setModalState(() {}),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
 
-                  // Opsi Pembayaran QRIS
-                  _buildTopUpOption(
-                    icon: Icons.qr_code_scanner_rounded,
-                    title: 'QRIS',
-                    subtitle: 'Scan pakai m-banking / e-wallet bebas',
-                    tp: tp,
-                    ts: ts,
-                    border: border,
-                    isSelected: selectedMethod == 'QRIS',
-                    onTap: () => setModalState(() => selectedMethod = 'QRIS'),
-                  ),
-
-                  // Opsi M-Banking
+                  // Opsi 1: M-Banking + Pilihan Bank
                   _buildTopUpOption(
                     icon: Icons.account_balance_rounded,
-                    title: 'M-Banking',
-                    subtitle: 'BCA, Mandiri, BNI, BRI, BSI dll',
+                    title: 'M-Banking / Transfer Bank',
+                    subtitle: 'Dipilih: Bank $selectedBank',
                     tp: tp,
                     ts: ts,
                     border: border,
                     isSelected: selectedMethod == 'M-Banking',
-                    onTap: () => setModalState(() => selectedMethod = 'M-Banking'),
+                    onTap: () =>
+                        setModalState(() => selectedMethod = 'M-Banking'),
                   ),
+                  if (selectedMethod == 'M-Banking')
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 2, 24, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Pilih Bank Tujuan:',
+                            style: TextStyle(
+                              color: ts,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: kTopUpBankList.map((bank) {
+                              final sel = selectedBank == bank;
+                              return InkWell(
+                                onTap: () =>
+                                    setModalState(() => selectedBank = bank),
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 7,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: sel
+                                        ? kPrimary
+                                        : (isDark
+                                              ? Colors.white10
+                                              : const Color(0xFFF1F5F9)),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: sel ? kPrimary : border,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    bank,
+                                    style: TextStyle(
+                                      color: sel ? Colors.black : tp,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                    ),
 
-                  // Opsi Minimarket
+                  // Opsi 2: E-Wallet (DANA / GoPay)
+                  _buildTopUpOption(
+                    icon: Icons.account_balance_wallet_rounded,
+                    title: 'E-Wallet (DANA / GoPay)',
+                    subtitle: 'Dipilih: $selectedEWallet · Instan tanpa antre',
+                    tp: tp,
+                    ts: ts,
+                    border: border,
+                    isSelected: selectedMethod == 'E-Wallet',
+                    onTap: () =>
+                        setModalState(() => selectedMethod = 'E-Wallet'),
+                  ),
+                  if (selectedMethod == 'E-Wallet')
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 2, 24, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Pilih Aplikasi E-Wallet:',
+                            style: TextStyle(
+                              color: ts,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: kTopUpEWalletList.map((ew) {
+                              final sel = selectedEWallet == ew;
+                              return Expanded(
+                                child: Padding(
+                                  padding: EdgeInsets.only(
+                                    right: ew == kTopUpEWalletList.first
+                                        ? 8
+                                        : 0,
+                                  ),
+                                  child: InkWell(
+                                    onTap: () => setModalState(
+                                      () => selectedEWallet = ew,
+                                    ),
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 10,
+                                      ),
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: sel
+                                            ? kPrimary
+                                            : (isDark
+                                                  ? Colors.white10
+                                                  : const Color(0xFFF1F5F9)),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: sel ? kPrimary : border,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        ew,
+                                        style: TextStyle(
+                                          color: sel ? Colors.black : tp,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 10),
+                          TextField(
+                            controller: phoneOrAccCtrl,
+                            keyboardType: TextInputType.phone,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                            ],
+                            style: TextStyle(color: tp, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              prefixIcon: Icon(
+                                Icons.phone_android_rounded,
+                                size: 18,
+                                color: ts,
+                              ),
+                              hintText: 'No. HP akun $selectedEWallet (opsional)',
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  // Opsi 3: Minimarket
                   _buildTopUpOption(
                     icon: Icons.storefront_rounded,
-                    title: 'Minimarket / Merchant',
-                    subtitle: 'Indomaret & Alfamart terdekat',
+                    title: 'Minimarket / Gerai',
+                    subtitle: 'Dipilih: $selectedMinimarket',
                     tp: tp,
                     ts: ts,
                     border: border,
                     isSelected: selectedMethod == 'Minimarket',
-                    onTap: () => setModalState(() => selectedMethod = 'Minimarket'),
+                    onTap: () =>
+                        setModalState(() => selectedMethod = 'Minimarket'),
                   ),
+                  if (selectedMethod == 'Minimarket')
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 2, 24, 10),
+                      child: Row(
+                        children: kTopUpMinimarketList.map((mm) {
+                          final sel = selectedMinimarket == mm;
+                          return Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                right: mm == kTopUpMinimarketList.first ? 8 : 0,
+                              ),
+                              child: InkWell(
+                                onTap: () => setModalState(
+                                  () => selectedMinimarket = mm,
+                                ),
+                                borderRadius: BorderRadius.circular(12),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 9,
+                                  ),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: sel
+                                        ? kPrimary
+                                        : (isDark
+                                              ? Colors.white10
+                                              : const Color(0xFFF1F5F9)),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: sel ? kPrimary : border,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    mm,
+                                    style: TextStyle(
+                                      color: sel ? Colors.black : tp,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
 
                   const SizedBox(height: 16),
 
@@ -210,16 +455,16 @@ Future<int?> showTopUpModal(BuildContext context) async {
                         style: ElevatedButton.styleFrom(
                           backgroundColor: kPrimary,
                           foregroundColor: Colors.black,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                         ),
                         onPressed: isLoading
                             ? null
                             : () async {
                                 final user = FirebaseAuth.instance.currentUser;
-                                final cleanedDigits = amountCtrl.text.replaceAll(
-                                  RegExp(r'[^0-9]'),
-                                  '',
-                                );
+                                final cleanedDigits = amountCtrl.text
+                                    .replaceAll(RegExp(r'[^0-9]'), '');
                                 final amount = int.tryParse(cleanedDigits) ?? 0;
                                 if (user == null) {
                                   setModalState(
@@ -236,25 +481,32 @@ Future<int?> showTopUpModal(BuildContext context) async {
                                   return;
                                 }
 
+                                final provider = activeProvider();
+                                final fullMethodLabel =
+                                    '$selectedMethod · $provider';
+                                final accText = phoneOrAccCtrl.text.trim();
+
                                 setModalState(() {
                                   isLoading = true;
                                   errorMessage = null;
                                 });
                                 try {
-                                  final newBalance = await WalletService().topUp(
-                                    uid: user.uid,
-                                    amount: amount,
-                                    method: selectedMethod,
-                                  );
+                                  final newBalance = await WalletService()
+                                      .topUp(
+                                        uid: user.uid,
+                                        amount: amount,
+                                        method: fullMethodLabel,
+                                      );
                                   AppNotificationStore.items.insert(
                                     0,
                                     AppNotificationItem(
                                       id: 'notif_${DateTime.now().millisecondsSinceEpoch}',
                                       title: 'Top Up GasPay Berhasil',
                                       message:
-                                          'Top Up +Rp ${WalletService.formatRupiah(amount)} via $selectedMethod berhasil. Saldo saat ini: Rp ${WalletService.formatRupiah(newBalance)}.',
+                                          'Top Up +Rp ${WalletService.formatRupiah(amount)} via $fullMethodLabel berhasil. Saldo saat ini: Rp ${WalletService.formatRupiah(newBalance)}.',
                                       createdAt: DateTime.now(),
-                                      icon: Icons.account_balance_wallet_rounded,
+                                      icon:
+                                          Icons.account_balance_wallet_rounded,
                                       color: const Color(0xFF16A34A),
                                     ),
                                   );
@@ -262,25 +514,18 @@ Future<int?> showTopUpModal(BuildContext context) async {
                                   if (!modalCtx.mounted) return;
                                   Navigator.pop(modalCtx, newBalance);
                                   if (!context.mounted) return;
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      fullscreenDialog: true,
-                                      builder: (_) => PaymentSuccessScreen(
-                                        title: 'Top Up Berhasil!',
-                                        receiverName: 'GasPay · Dompet GasKampus',
-                                        receiverSub: 'Top Up via $selectedMethod',
-                                        amountCaption: 'Nominal Top Up',
-                                        amountLabel:
-                                            'Rp ${WalletService.formatRupiah(amount)}',
-                                        details: [
-                                          MapEntry('Metode', selectedMethod),
-                                          MapEntry(
-                                            'Saldo sekarang',
-                                            'Rp ${WalletService.formatRupiah(newBalance)}',
-                                          ),
-                                        ],
-                                      ),
-                                    ),
+                                  await AppPopupDialog.showFinancialReceipt(
+                                    context,
+                                    title: 'Top Up Saldo Berhasil',
+                                    transactionType: 'Isi Saldo GasPay',
+                                    amount: amount,
+                                    resultingBalance: newBalance,
+                                    method: selectedMethod,
+                                    providerOrBank: provider,
+                                    accountNumber: accText.isEmpty
+                                        ? null
+                                        : accText,
+                                    isCredit: true,
                                   );
                                 } catch (e) {
                                   if (!modalCtx.mounted) return;
@@ -295,9 +540,15 @@ Future<int?> showTopUpModal(BuildContext context) async {
                             ? const SizedBox(
                                 width: 20,
                                 height: 20,
-                                child: CircularProgressIndicator(color: Colors.black, strokeWidth: 2.5),
+                                child: CircularProgressIndicator(
+                                  color: Colors.black,
+                                  strokeWidth: 2.5,
+                                ),
                               )
-                            : const Text('Konfirmasi Top Up Sekarang', style: TextStyle(fontWeight: FontWeight.bold)),
+                            : const Text(
+                                'Konfirmasi Top Up Sekarang',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
                       ),
                     ),
                   ),
@@ -310,6 +561,7 @@ Future<int?> showTopUpModal(BuildContext context) async {
     },
   );
   amountCtrl.dispose();
+  phoneOrAccCtrl.dispose();
   return resultBalance;
 }
 
@@ -323,42 +575,59 @@ Widget _buildTopUpOption({
   required bool isSelected,
   required VoidCallback onTap,
 }) {
-  return InkWell(
-    onTap: onTap,
-    child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-      decoration: BoxDecoration(
-        color: isSelected ? kPrimary.withValues(alpha: 0.12) : Colors.transparent,
-        border: Border(bottom: BorderSide(color: border.withValues(alpha: 0.5))),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: kPrimary.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(12),
+  return Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: isSelected ? kPrimary : border,
+            width: isSelected ? 2 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: kPrimary.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: kPrimary, size: 22),
             ),
-            child: Icon(icon, color: kPrimary, size: 22),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: TextStyle(color: tp, fontSize: 14, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 2),
-                Text(subtitle, style: TextStyle(color: ts, fontSize: 12)),
-              ],
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: tp,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(color: ts, fontSize: 12),
+                  ),
+                ],
+              ),
             ),
-          ),
-          Icon(
-            isSelected ? Icons.check_circle : Icons.radio_button_unchecked,
-            color: isSelected ? kPrimary : ts,
-            size: 22,
-          ),
-        ],
+            Icon(
+              isSelected
+                  ? Icons.check_circle_rounded
+                  : Icons.chevron_right_rounded,
+              color: isSelected ? kPrimary : ts,
+            ),
+          ],
+        ),
       ),
     ),
   );

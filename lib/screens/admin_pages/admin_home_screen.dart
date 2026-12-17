@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../services/admin_service.dart';
 import '../../services/wallet_service.dart';
+import '../../widgets/app_popup_dialog.dart';
 import '../login_screen.dart';
 import 'admin_theme.dart';
 import 'verification/driver_verification_screen.dart';
@@ -151,12 +152,13 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               ),
               onPressed: () async {
                 if (titleCtrl.text.trim().isEmpty || msgCtrl.text.trim().isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Judul dan pesan tidak boleh kosong')),
+                  await AppPopupDialog.showWarning(
+                    context,
+                    title: 'Data Belum Lengkap',
+                    message: 'Judul dan isi pesan pengumuman tidak boleh kosong.',
                   );
                   return;
                 }
-                final messenger = ScaffoldMessenger.of(context);
                 Navigator.pop(ctx);
                 try {
                   await _adminService.sendBroadcastAnnouncement(
@@ -164,15 +166,19 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                     message: msgCtrl.text.trim(),
                     targetRole: target,
                   );
-                  messenger.showSnackBar(
-                    const SnackBar(
-                      content: Text('Pengumuman berhasil disiarkan ke Firebase!'),
-                      backgroundColor: AdminTheme.primaryDeep,
-                    ),
+                  if (!mounted) return;
+                  await AppPopupDialog.showSuccess(
+                    this.context,
+                    title: 'Pengumuman Disiarkan',
+                    message:
+                        'Pengumuman telah berhasil dikirim ke seluruh pengguna sasaran ($target).',
                   );
                 } catch (e) {
-                  messenger.showSnackBar(
-                    SnackBar(content: Text('Gagal mengirim: $e'), backgroundColor: Colors.red),
+                  if (!mounted) return;
+                  await AppPopupDialog.showError(
+                    this.context,
+                    title: 'Gagal Mengirim Pengumuman',
+                    message: 'Terjadi kendala saat menyiarkan pengumuman: $e',
                   );
                 }
               },

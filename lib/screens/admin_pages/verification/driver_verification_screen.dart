@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../../models/user_model.dart';
 import '../../../services/admin_service.dart';
 import '../../../services/zone_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 import '../admin_theme.dart';
 
 const Color kPrimary = AdminTheme.primary;
@@ -89,11 +90,16 @@ class _DriverVerificationScreenState extends State<DriverVerificationScreen>
         adminName: adminEmail,
       );
       if (!mounted) return;
+      final title = switch (newStatus) {
+        'approved' => 'Driver Disetujui',
+        'rejected' => 'Pendaftaran Ditolak',
+        _ => 'Status Verifikasi Diperbarui',
+      };
       final label = switch (newStatus) {
         'approved' =>
           '${driver.name} kini disetujui dan SUDAH BISA NARIK / mengambil tumpangan.',
         'rejected' =>
-          'Pendaftaran ${driver.name} ditolak (tidak bisa narik).',
+          'Pendaftaran ${driver.name} ditolak (belum bisa mengambil tumpangan).',
         _ =>
           'Status ${driver.name} diubah menjadi Menunggu Persetujuan (belum bisa narik).',
       };
@@ -102,22 +108,25 @@ class _DriverVerificationScreenState extends State<DriverVerificationScreen>
         'rejected' => Colors.red.shade700,
         _ => Colors.orange.shade800,
       };
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(label),
-          backgroundColor: color,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
-        ),
+      await AppPopupDialog.showStatusUpdate(
+        context,
+        badgeText: 'VERIFIKASI DRIVER',
+        title: title,
+        message: label,
+        icon: newStatus == 'approved'
+            ? Icons.verified_rounded
+            : (newStatus == 'rejected'
+                ? Icons.block_rounded
+                : Icons.hourglass_top_rounded),
+        accentColor: color,
+        buttonText: 'Oke',
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal memperbarui status driver: $e'),
-            backgroundColor: Colors.red,
-            behavior: SnackBarBehavior.floating,
-          ),
+        await AppPopupDialog.showError(
+          context,
+          title: 'Gagal Memperbarui Status',
+          message: 'Tidak dapat memperbarui status verifikasi driver: $e',
         );
       }
     } finally {

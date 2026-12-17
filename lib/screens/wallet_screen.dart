@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/wallet_service.dart';
+import '../widgets/app_popup_dialog.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kDark = Color(0xFF1A1A1A);
@@ -26,6 +27,7 @@ class _WalletScreenState extends State<WalletScreen> {
   bool _isTopUpExpanded = false;
   bool _isSubmitting = false;
   String? _selectedMethod;
+  String? _selectedProvider;
 
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _accountController = TextEditingController();
@@ -47,22 +49,42 @@ class _WalletScreenState extends State<WalletScreen> {
   static const List<int> _quickAmounts = [25000, 50000, 100000, 200000];
 
   static const List<String> _withdrawalMethods = [
-    'Bank Mandiri',
-    'Bank BRI',
-    'Bank BCA',
-    'OVO',
-    'DANA',
-    'ShopeePay',
+    'M-Banking / Transfer Bank',
+    'E-Wallet (DANA / GoPay)',
   ];
 
   static const List<String> _topUpMethods = [
-    'QRIS',
-    'Bank Transfer',
-    'Alfamart',
-    'Indomaret',
-    'DANA (Link)',
-    'ShopeePay (Link)',
+    'M-Banking / Transfer Bank',
+    'E-Wallet (DANA / GoPay)',
+    'Minimarket',
   ];
+
+  static const List<String> _bankOptions = [
+    'Bank BCA',
+    'Bank BRI',
+    'Bank BNI',
+    'Bank Mandiri',
+    'Bank BSI',
+    'Bank Sumut',
+  ];
+
+  static const List<String> _ewalletOptions = [
+    'DANA',
+    'GoPay',
+  ];
+
+  static const List<String> _minimarketOptions = [
+    'Indomaret',
+    'Alfamart',
+  ];
+
+  List<String> _providersForMethod(String? method) {
+    if (method == null) return const [];
+    if (method.contains('Bank')) return _bankOptions;
+    if (method.contains('E-Wallet')) return _ewalletOptions;
+    if (method.contains('Minimarket')) return _minimarketOptions;
+    return const [];
+  }
 
   static const List<String> _dayLabels = ['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'];
 
@@ -141,6 +163,8 @@ class _WalletScreenState extends State<WalletScreen> {
       if (parsed == null || parsed <= 0) return false;
       if (_isWithdrawExpanded && parsed > _saldo) return false;
       if (_selectedMethod == null) return false;
+      final providers = _providersForMethod(_selectedMethod);
+      if (providers.isNotEmpty && _selectedProvider == null) return false;
       if (_isWithdrawExpanded && _accountController.text.trim().isEmpty) return false;
       return true;
     } catch (_) {
@@ -180,17 +204,21 @@ class _WalletScreenState extends State<WalletScreen> {
   Future<void> _handleActionSubmit(bool isWithdraw) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Silakan login terlebih dahulu untuk bertransaksi.'),
-          backgroundColor: Colors.redAccent,
-        ),
+      await AppPopupDialog.showInfo(
+        context,
+        title: 'Sesi Login Diperlukan',
+        message: 'Silakan login terlebih dahulu untuk melakukan transaksi keuangan.',
+        icon: Icons.lock_outline_rounded,
+        accentColor: Colors.redAccent,
       );
       return;
     }
 
     final int amount = int.tryParse(_amountController.text) ?? 0;
     final String method = _selectedMethod ?? '';
+    final String provider = _selectedProvider ?? '';
+    final String combinedMethod =
+        provider.isNotEmpty ? '$method · $provider' : method;
     final String account = _accountController.text.trim();
 
     setState(() => _isSubmitting = true);
@@ -201,31 +229,18 @@ class _WalletScreenState extends State<WalletScreen> {
         updatedBalance = await _walletService.withdraw(
           uid: user.uid,
           amount: amount,
-          method: method,
+          method: combinedMethod,
           accountNumber: account,
         );
       } else {
         updatedBalance = await _walletService.topUp(
           uid: user.uid,
           amount: amount,
-          method: method,
+          method: combinedMethod,
         );
       }
 
       if (!mounted) return;
-      final String label = isWithdraw ? 'Penarikan' : 'Top Up';
-      final String sign = isWithdraw ? '-' : '+';
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '$label $sign Rp ${WalletService.formatRupiah(amount)} via $method berhasil! Saldo sekarang: Rp ${WalletService.formatRupiah(updatedBalance)}',
-          ),
-          backgroundColor: Colors.green,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-
       setState(() {
         _saldo = updatedBalance;
         _isWithdrawExpanded = false;
@@ -233,17 +248,32 @@ class _WalletScreenState extends State<WalletScreen> {
         _amountController.clear();
         _accountController.clear();
         _selectedMethod = null;
+        _selectedProvider = null;
         _amountError = null;
       });
+
+      await AppPopupDialog.showFinancialReceipt(
+        context,
+        title: isWithdraw
+            ? 'Penarikan Saldo Berhasil'
+            : 'Top Up Saldo Berhasil',
+        transactionType: isWithdraw ? 'Penarikan Dana GasPay' : 'Isi Saldo GasPay',
+        amount: amount,
+        resultingBalance: updatedBalance,
+        method: method,
+        providerOrBank: provider.isEmpty ? null : provider,
+        accountNumber: account.isEmpty ? null : account,
+        isCredit: !isWithdraw,
+      );
     } catch (e) {
       if (!mounted) return;
       final msg = e.toString().replaceFirst('Exception: ', '');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Transaksi gagal: $msg'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showInfo(
+        context,
+        title: 'Transaksi Gagal',
+        message: msg,
+        icon: Icons.error_outline_rounded,
+        accentColor: Colors.redAccent,
       );
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
@@ -554,13 +584,63 @@ class _WalletScreenState extends State<WalletScreen> {
               ),
               dropdownColor: kDark,
               style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-              value: _selectedMethod,
+              value: methods.contains(_selectedMethod) ? _selectedMethod : null,
               icon: Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white.withValues(alpha: 0.5)),
               items: methods.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
-              onChanged: (val) => setState(() => _selectedMethod = val),
+              onChanged: (val) => setState(() {
+                _selectedMethod = val;
+                final providers = _providersForMethod(val);
+                _selectedProvider = providers.isNotEmpty ? providers.first : null;
+              }),
             ),
           ),
         ),
+
+        if (_providersForMethod(_selectedMethod).isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Text(
+            _selectedMethod!.contains('Bank')
+                ? 'Pilih Bank yang Digunakan:'
+                : (_selectedMethod!.contains('E-Wallet')
+                      ? 'Pilih E-Wallet:'
+                      : 'Pilih Gerai Minimarket:'),
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.65),
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _providersForMethod(_selectedMethod).map((prov) {
+              final isSel = _selectedProvider == prov;
+              return InkWell(
+                onTap: () => setState(() => _selectedProvider = prov),
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: isSel ? kPrimary : Colors.white.withValues(alpha: 0.07),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isSel ? kPrimary : Colors.white.withValues(alpha: 0.14),
+                    ),
+                  ),
+                  child: Text(
+                    prov,
+                    style: TextStyle(
+                      color: isSel ? kDark : Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
 
         if (isWithdraw && _selectedMethod != null) ...[
           const SizedBox(height: 14),
@@ -571,7 +651,9 @@ class _WalletScreenState extends State<WalletScreen> {
             style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
-              hintText: _selectedMethod!.toLowerCase().contains('bank') ? 'Masukkan no. rekening...' : 'Masukkan no. HP...',
+              hintText: _selectedMethod!.toLowerCase().contains('bank')
+                  ? 'Masukkan no. rekening ${_selectedProvider ?? ''}...'
+                  : 'Masukkan no. HP ${_selectedProvider ?? 'E-Wallet'}...',
               hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.25)),
               prefixIcon: Icon(
                 _selectedMethod!.toLowerCase().contains('bank') ? Icons.account_balance : Icons.phone_android,
@@ -602,6 +684,7 @@ class _WalletScreenState extends State<WalletScreen> {
                           _amountController.clear();
                           _accountController.clear();
                           _selectedMethod = null;
+                          _selectedProvider = null;
                           _amountError = null;
                         }),
                 style: TextButton.styleFrom(
@@ -892,46 +975,74 @@ class _WalletScreenState extends State<WalletScreen> {
                 final Color accentColor = isCredit ? Colors.green : Colors.redAccent;
                 final String timeFormatted = _formatShortTime(createdAtRaw);
 
-                return Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: accentColor.withValues(alpha: 0.12),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(icon, color: accentColor, size: 20),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            desc,
-                            style: TextStyle(color: textColor, fontSize: 12, fontWeight: FontWeight.bold),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                return InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    final parsedDt = DateTime.tryParse(createdAtRaw);
+                    final txLabel = switch (type) {
+                      'topup' => 'Isi Saldo GasPay',
+                      'withdrawal' => 'Penarikan Dana GasPay',
+                      'earning' => 'Pendapatan Perjalanan',
+                      'refund' => 'Pengembalian Dana',
+                      _ => 'Pembayaran Layanan',
+                    };
+                    AppPopupDialog.showFinancialReceipt(
+                      context,
+                      title: 'Bukti Transaksi',
+                      transactionType: txLabel,
+                      amount: amount,
+                      resultingBalance:
+                          (tx['balanceAfter'] as num?)?.toInt() ?? _saldo,
+                      method: desc,
+                      referenceCode: (tx['id'] ?? '').toString(),
+                      timestamp: parsedDt,
+                      isCredit: isCredit,
+                    );
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: accentColor.withValues(alpha: 0.12),
+                            shape: BoxShape.circle,
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '${type.toUpperCase()} · $timeFormatted',
-                            style: const TextStyle(color: Colors.grey, fontSize: 10),
+                          child: Icon(icon, color: accentColor, size: 20),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                desc,
+                                style: TextStyle(color: textColor, fontSize: 12, fontWeight: FontWeight.bold),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${type.toUpperCase()} · $timeFormatted · Ketuk lihat bukti',
+                                style: const TextStyle(color: Colors.grey, fontSize: 10),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${isCredit ? '+' : '-'} Rp ${WalletService.formatRupiah(amount)}',
+                          style: TextStyle(
+                            color: accentColor,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${isCredit ? '+' : '-'} Rp ${WalletService.formatRupiah(amount)}',
-                      style: TextStyle(
-                        color: accentColor,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ],
+                  ),
                 );
               },
             ),

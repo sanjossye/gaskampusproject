@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../models/voucher_model.dart';
 import '../../../services/voucher_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 import '../admin_theme.dart';
 
 const Color kPrimary = AdminTheme.primary;
@@ -287,7 +288,7 @@ class _AdminVoucherManagementScreenState
                             items: const [
                               DropdownMenuItem(
                                   value: 'ANTAR',
-                                  child: Text('ANTAR (Ojek / Mobil)',
+                                  child: Text('ANTAR (GasRide Motor)',
                                       overflow: TextOverflow.ellipsis)),
                               DropdownMenuItem(
                                   value: 'MAKAN',
@@ -468,26 +469,25 @@ class _AdminVoucherManagementScreenState
                                     : validUntilTextCtrl.text.trim();
 
                             if (code.isEmpty || title.isEmpty || discountVal <= 0) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Harap lengkapi kode, judul, dan nilai diskon.'),
-                                  backgroundColor: Colors.red,
-                                ),
+                              await AppPopupDialog.showWarning(
+                                ctx,
+                                title: 'Data Voucher Belum Lengkap',
+                                message:
+                                    'Harap lengkapi kode, judul, dan nilai diskon voucher.',
                               );
                               return;
                             }
 
                             if (discountType == 'percent' && discountVal > 100) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Diskon persentase harus antara 1% hingga 100%.'),
-                                  backgroundColor: Colors.red,
-                                ),
+                              await AppPopupDialog.showWarning(
+                                ctx,
+                                title: 'Nilai Persentase Tidak Valid',
+                                message:
+                                    'Diskon persentase harus berada antara 1% hingga 100%.',
                               );
                               return;
                             }
 
-                            final messenger = ScaffoldMessenger.of(context);
                             Navigator.pop(ctx);
 
                             try {
@@ -504,11 +504,11 @@ class _AdminVoucherManagementScreenState
                                   validUntilText: validUntilText,
                                 );
                                 await VoucherService.updateVoucher(updated);
-                                messenger.showSnackBar(
-                                  SnackBar(
-                                    content: Text('Voucher $code berhasil diperbarui!'),
-                                    backgroundColor: Colors.green,
-                                  ),
+                                if (!mounted) return;
+                                await AppPopupDialog.showSuccess(
+                                  this.context,
+                                  title: 'Voucher Diperbarui',
+                                  message: 'Voucher $code berhasil diperbarui.',
                                 );
                               } else {
                                 final newVoucher = VoucherModel(
@@ -525,19 +525,20 @@ class _AdminVoucherManagementScreenState
                                   createdAt: DateTime.now(),
                                 );
                                 await VoucherService.createVoucher(newVoucher);
-                                messenger.showSnackBar(
-                                  SnackBar(
-                                    content: Text('Voucher baru $code berhasil dipublikasikan ke Firestore!'),
-                                    backgroundColor: Colors.green,
-                                  ),
+                                if (!mounted) return;
+                                await AppPopupDialog.showSuccess(
+                                  this.context,
+                                  title: 'Voucher Dipublikasikan',
+                                  message:
+                                      'Voucher baru $code berhasil dipublikasikan ke daftar promo mahasiswa.',
                                 );
                               }
                             } catch (e) {
-                              messenger.showSnackBar(
-                                SnackBar(
-                                  content: Text('Gagal menyimpan voucher: $e'),
-                                  backgroundColor: Colors.red,
-                                ),
+                              if (!mounted) return;
+                              await AppPopupDialog.showError(
+                                this.context,
+                                title: 'Gagal Menyimpan Voucher',
+                                message: 'Terjadi kendala saat menyimpan voucher: $e',
                               );
                             }
                           },
@@ -694,21 +695,21 @@ class _AdminVoucherManagementScreenState
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () async {
-              final messenger = ScaffoldMessenger.of(context);
               Navigator.pop(ctx);
               try {
                 await VoucherService.deleteVoucher(voucher.id);
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text('Voucher ${voucher.code} telah dihapus.'),
-                  ),
+                if (!mounted) return;
+                await AppPopupDialog.showWarning(
+                  context,
+                  title: 'Voucher Dihapus',
+                  message: 'Voucher ${voucher.code} telah dihapus dari sistem.',
                 );
               } catch (e) {
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text('Gagal menghapus voucher: $e'),
-                    backgroundColor: Colors.red,
-                  ),
+                if (!mounted) return;
+                await AppPopupDialog.showError(
+                  context,
+                  title: 'Gagal Menghapus Voucher',
+                  message: 'Terjadi kendala saat menghapus voucher: $e',
                 );
               }
             },
@@ -954,8 +955,6 @@ class _AdminVoucherManagementScreenState
                                                   value: voucher.isActive,
                                                   activeColor: kPrimary,
                                                   onChanged: (val) async {
-                                                    final messenger =
-                                                        ScaffoldMessenger.of(context);
                                                     try {
                                                       await VoucherService
                                                           .toggleVoucherStatus(
@@ -963,12 +962,13 @@ class _AdminVoucherManagementScreenState
                                                         val,
                                                       );
                                                     } catch (e) {
-                                                      messenger.showSnackBar(
-                                                        SnackBar(
-                                                          content: Text(
-                                                              'Gagal mengubah status voucher: $e'),
-                                                          backgroundColor: Colors.red,
-                                                        ),
+                                                      if (!mounted) return;
+                                                      await AppPopupDialog.showError(
+                                                        this.context,
+                                                        title:
+                                                            'Gagal Mengubah Status',
+                                                        message:
+                                                            'Tidak dapat memperbarui status voucher: $e',
                                                       );
                                                     }
                                                   },

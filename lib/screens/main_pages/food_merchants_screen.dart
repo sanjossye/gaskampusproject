@@ -6,11 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../../models/merchant_model.dart';
+import '../../models/voucher_model.dart';
 import '../../services/fare_pricing_service.dart';
 import '../../services/map_route_service.dart';
 import '../../services/merchant_service.dart';
 import '../../services/rating_service.dart';
+import '../../services/voucher_service.dart';
 import '../../services/wallet_service.dart';
+import '../../widgets/app_popup_dialog.dart';
 import '../../widgets/insufficient_gaspay_sheet.dart';
 import '../../widgets/location_map_picker_screen.dart';
 import '../payment_success_screen.dart';
@@ -38,7 +41,8 @@ TextStyle _body(Color c, double sz, FontWeight w, {double? ls, double? h}) =>
 /// Halaman daftar Merchant Toko Makanan yang tampil saat mahasiswa menekan tombol "Makan".
 /// Menampilkan banner toko, alamat toko, dan preview menu apa saja yang tersedia.
 class FoodMerchantsScreen extends StatefulWidget {
-  const FoodMerchantsScreen({super.key});
+  final VoucherModel? initialVoucher;
+  const FoodMerchantsScreen({super.key, this.initialVoucher});
 
   @override
   State<FoodMerchantsScreen> createState() => _FoodMerchantsScreenState();
@@ -88,7 +92,10 @@ class _FoodMerchantsScreenState extends State<FoodMerchantsScreen> {
     final res = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => const ServiceOrderScreen(serviceType: 'makan'),
+        builder: (_) => ServiceOrderScreen(
+          serviceType: 'makan',
+          initialVoucher: widget.initialVoucher,
+        ),
       ),
     );
     if (res == true && mounted) {
@@ -103,6 +110,7 @@ class _FoodMerchantsScreenState extends State<FoodMerchantsScreen> {
         builder: (_) => MerchantDetailOrderScreen(
           merchant: merchant,
           studentPos: _studentPos,
+          initialVoucher: widget.initialVoucher,
         ),
       ),
     );
@@ -456,11 +464,13 @@ class _FoodMerchantsScreenState extends State<FoodMerchantsScreen> {
 class MerchantDetailOrderScreen extends StatefulWidget {
   final MerchantModel merchant;
   final LatLng studentPos;
+  final VoucherModel? initialVoucher;
 
   const MerchantDetailOrderScreen({
     super.key,
     required this.merchant,
     required this.studentPos,
+    this.initialVoucher,
   });
 
   @override
@@ -474,9 +484,10 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
   final TextEditingController _noteCtrl = TextEditingController();
 
   String _selectedMenuCategory = 'Semua';
-  int _selectedPayment = 0; // 0: GasPay, 1: QRIS, 2: Tunai
+  int _selectedPayment = 0; // 0: GasPay, 1: Tunai
   int _walletBalance = 0;
   bool _submitting = false;
+  VoucherModel? _selectedVoucher;
   late LatLng _deliveryPos;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
 
@@ -484,6 +495,13 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
   void initState() {
     super.initState();
     _deliveryPos = widget.studentPos;
+    if (widget.initialVoucher != null &&
+        VoucherService.matchesServiceCategory(
+          widget.initialVoucher!,
+          'MAKAN',
+        )) {
+      _selectedVoucher = widget.initialVoucher;
+    }
     _detectStudentDeliveryAddress();
     _listenWallet();
   }
@@ -563,7 +581,129 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
     return sum;
   }
 
-  int get _grandTotal => _foodSubtotal + (_totalQty > 0 ? _deliveryFee : 0);
+  int get _rawOrderTotal => _foodSubtotal + (_totalQty > 0 ? _deliveryFee : 0);
+
+  int get _voucherDiscount {
+    if (_selectedVoucher == null) return 0;
+    return VoucherService.calculateDiscount(_selectedVoucher!, _rawOrderTotal);
+  }
+
+  int get _grandTotal => math.max(1000, _rawOrderTotal - _voucherDiscount);
+
+  Future<void> _pickFoodVoucher(
+    BuildContext sheetCtx,
+    StateSetter setSheet,
+    Color card,
+    Color tp,
+    Color ts,
+    Color border,
+  ) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final list = uid != null
+        ? await VoucherService.fetchUserClaimedVouchers(
+            uid,
+            targetCategory: 'MAKAN',
+            forceRefresh: true,
+          )
+        : <VoucherModel>[];
+    if (!sheetCtx.mounted) return;
+
+    await showDialog(
+      context: sheetCtx,
+      builder: (dlgCtx) => AlertDialog(
+        backgroundColor: card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          'Pilih Voucher Makan',
+          style: _body(tp, 16, FontWeight.bold),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (list.isEmpty)
+                Text(
+                  'Belum ada voucher Makan yang kamu klaim. Klaim dulu di menu Promo → Promo Menarik.',
+                  style: _body(ts, 12.5, FontWeight.normal, h: 1.4),
+                )
+              else
+                ...list.map((v) {
+                  final err = VoucherService.validateForOrder(
+                    v,
+                    orderAmount: _rawOrderTotal,
+                    targetCategory: 'MAKAN',
+                  );
+                  final disc = VoucherService.calculateDiscount(
+                    v,
+                    _rawOrderTotal,
+                  );
+                  final ok = err == null && disc > 0;
+                  final sel = _selectedVoucher?.id == v.id;
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      Icons.confirmation_number_rounded,
+                      color: ok ? kPrimaryDeep : Colors.grey,
+                    ),
+                    title: Text(
+                      '${v.title} (${v.code})',
+                      style: _body(tp, 13, FontWeight.bold),
+                    ),
+                    subtitle: Text(
+                      ok
+                          ? 'Hemat Rp ${WalletService.formatRupiah(disc)}'
+                          : (err ?? 'Belum memenuhi syarat'),
+                      style: _body(
+                        ok ? kPrimaryDeep : Colors.orange,
+                        11,
+                        FontWeight.w600,
+                      ),
+                    ),
+                    trailing: sel
+                        ? const Icon(Icons.check_circle, color: kPrimaryDeep)
+                        : null,
+                    onTap: () {
+                      if (!ok) {
+                        AppPopupDialog.showInfo(
+                          dlgCtx,
+                          title: 'Syarat Voucher Belum Terpenuhi',
+                          message: err ?? 'Minimal pesanan belum terpenuhi.',
+                          icon: Icons.info_outline_rounded,
+                          accentColor: Colors.orange,
+                        );
+                        return;
+                      }
+                      setState(() => _selectedVoucher = v);
+                      setSheet(() {});
+                      Navigator.pop(dlgCtx);
+                    },
+                  );
+                }),
+            ],
+          ),
+        ),
+        actions: [
+          if (_selectedVoucher != null)
+            TextButton(
+              onPressed: () {
+                setState(() => _selectedVoucher = null);
+                setSheet(() {});
+                Navigator.pop(dlgCtx);
+              },
+              child: const Text(
+                'Lepas',
+                style: TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dlgCtx),
+            child: Text('Tutup', style: TextStyle(color: ts)),
+          ),
+        ],
+      ),
+    );
+  }
 
   void _changeQty(MerchantMenuItem item, int delta) {
     if (!item.isAvailable || !widget.merchant.isOpen) return;
@@ -682,7 +822,6 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
 
             const paymentOptions = [
               ('GasPay', Icons.account_balance_wallet_rounded),
-              ('QRIS', Icons.qr_code_scanner_rounded),
               ('Tunai', Icons.payments_rounded),
             ];
 
@@ -856,6 +995,54 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
                   ),
                   const SizedBox(height: 16),
 
+                  // Voucher Makan
+                  InkWell(
+                    onTap: () => _pickFoodVoucher(
+                      sheetCtx,
+                      setSheet,
+                      card,
+                      tp,
+                      ts,
+                      border,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 11,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _selectedVoucher != null ? kPrimary : border,
+                        ),
+                        color: _selectedVoucher != null
+                            ? kPrimary.withValues(alpha: 0.14)
+                            : Colors.transparent,
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.local_offer_rounded,
+                            color: kPrimaryDeep,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _selectedVoucher != null
+                                  ? '${_selectedVoucher!.title} (-Rp ${WalletService.formatRupiah(_voucherDiscount)})'
+                                  : 'Gunakan Voucher Makan (Voucher Saya)',
+                              style: _body(tp, 12.5, FontWeight.w700),
+                            ),
+                          ),
+                          Icon(Icons.chevron_right_rounded, color: ts),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
                   // Metode Pembayaran
                   Text(
                     'Metode Pembayaran',
@@ -872,7 +1059,7 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
                             setState(() => _selectedPayment = i);
                           },
                           child: Container(
-                            margin: EdgeInsets.only(right: i < 2 ? 8 : 0),
+                            margin: EdgeInsets.only(right: i < paymentOptions.length - 1 ? 8 : 0),
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             decoration: BoxDecoration(
                               color: active
@@ -960,16 +1147,16 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
   ) async {
     final dest = _destAddressCtrl.text.trim();
     if (dest.isEmpty) {
-      ScaffoldMessenger.of(sheetCtx).showSnackBar(
-        const SnackBar(content: Text('Isi alamat pengantaran terlebih dahulu.')),
+      await AppPopupDialog.showWarning(
+        sheetCtx,
+        title: 'Alamat Belum Diisi',
+        message: 'Isi alamat pengantaran terlebih dahulu sebelum melanjutkan pesanan.',
       );
       return;
     }
 
     final totalPay = _grandTotal;
-    final paymentCode = _selectedPayment == 0
-        ? 'GasPay'
-        : (_selectedPayment == 1 ? 'QRIS' : 'Tunai');
+    final paymentCode = _selectedPayment == 0 ? 'GasPay' : 'Tunai';
 
     if (_selectedPayment == 0 && _walletBalance < totalPay) {
       await showInsufficientGasPaySheet(
@@ -978,8 +1165,8 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
         requiredAmount: totalPay,
         onTopUp: () => showTopUpModal(context),
         onSwitchToCash: () {
-          setSheet(() => _selectedPayment = 2);
-          setState(() => _selectedPayment = 2);
+          setSheet(() => _selectedPayment = 1);
+          setState(() => _selectedPayment = 1);
         },
       );
       return;
@@ -1057,6 +1244,18 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
           'walletSettled': false,
           'createdAt': now.toIso8601String(),
         }).timeout(const Duration(seconds: 8));
+
+        if (_selectedVoucher != null && _voucherDiscount > 0) {
+          await VoucherService.redeemVoucher(
+            uid: user.uid,
+            voucher: _selectedVoucher!,
+            savedAmount: _voucherDiscount,
+            serviceLabel: 'GasMakan',
+            note: '${widget.merchant.name} · $itemsSummary',
+            orderId: docId,
+          );
+          if (mounted) setState(() => _selectedVoucher = null);
+        }
       }
     } on InsufficientBalanceException catch (e) {
       if (!mounted || !sheetCtx.mounted) return;
@@ -1068,8 +1267,8 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
         requiredAmount: e.requiredAmount,
         onTopUp: () => showTopUpModal(context),
         onSwitchToCash: () {
-          setSheet(() => _selectedPayment = 2);
-          setState(() => _selectedPayment = 2);
+          setSheet(() => _selectedPayment = 1);
+          setState(() => _selectedPayment = 1);
         },
       );
       return;
@@ -1090,12 +1289,10 @@ class _MerchantDetailOrderScreenState extends State<MerchantDetailOrderScreen> {
       if (!mounted) return;
       setSheet(() => _submitting = false);
       setState(() => _submitting = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal membuat pesanan makanan: $e'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Membuat Pesanan',
+        message: 'Pesanan makanan tidak dapat diproses saat ini: $e',
       );
       return;
     }

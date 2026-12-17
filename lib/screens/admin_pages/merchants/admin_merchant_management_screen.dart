@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../../models/merchant_model.dart';
 import '../../../services/admin_merchant_service.dart';
 import '../../../services/merchant_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 import '../admin_theme.dart';
 
 const Color kPrimary = AdminTheme.primary;
@@ -430,23 +431,20 @@ class _AdminMerchantManagementScreenState
                                       password.isEmpty ||
                                       phone.isEmpty ||
                                       address.isEmpty) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                            'Harap lengkapi semua data formulir merchant.'),
-                                        backgroundColor: Colors.red,
-                                      ),
+                                    await AppPopupDialog.showWarning(
+                                      ctx,
+                                      title: 'Data Belum Lengkap',
+                                      message:
+                                          'Harap lengkapi semua data formulir merchant.',
                                     );
                                     return;
                                   }
 
                                   if (password.length < 6) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                            'Password minimal 6 karakter.'),
-                                        backgroundColor: Colors.red,
-                                      ),
+                                    await AppPopupDialog.showWarning(
+                                      ctx,
+                                      title: 'Password Terlalu Pendek',
+                                      message: 'Password minimal harus 6 karakter.',
                                     );
                                     return;
                                   }
@@ -477,12 +475,12 @@ class _AdminMerchantManagementScreenState
                                       password: password,
                                     );
                                   } else {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(res['error'] ??
-                                            'Gagal mendaftarkan merchant.'),
-                                        backgroundColor: Colors.red,
-                                      ),
+                                    await AppPopupDialog.showError(
+                                      ctx,
+                                      title: 'Pendaftaran Gagal',
+                                      message: (res['error'] ??
+                                              'Gagal mendaftarkan merchant.')
+                                          .toString(),
                                     );
                                   }
                                 },
@@ -576,11 +574,10 @@ class _AdminMerchantManagementScreenState
                 text:
                     'Akun Merchant GasKampus:\nNama Toko: $storeName\nPemilik: $ownerName\nEmail: $email\nPassword: $password',
               ));
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Info akun merchant berhasil disalin!'),
-                  backgroundColor: Colors.green,
-                ),
+              AppPopupDialog.showSuccess(
+                ctx,
+                title: 'Berhasil Disalin',
+                message: 'Informasi akun merchant telah disalin ke papan klip.',
               );
             },
           ),
@@ -773,16 +770,14 @@ class _AdminMerchantManagementScreenState
                           onPressed: () async {
                             if (nameCtrl.text.trim().isEmpty ||
                                 addressCtrl.text.trim().isEmpty) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                      'Nama kantin dan alamat tidak boleh kosong.'),
-                                  backgroundColor: Colors.red,
-                                ),
+                              await AppPopupDialog.showWarning(
+                                ctx,
+                                title: 'Data Belum Lengkap',
+                                message:
+                                    'Nama kantin dan alamat tidak boleh kosong.',
                               );
                               return;
                             }
-                            final messenger = ScaffoldMessenger.of(context);
                             Navigator.pop(ctx);
                             try {
                               await AdminMerchantService.updateMerchant(
@@ -795,18 +790,18 @@ class _AdminMerchantManagementScreenState
                                 bannerHeadline: headlineCtrl.text,
                                 bannerTheme: theme,
                               );
-                              messenger.showSnackBar(
-                                const SnackBar(
-                                  content: Text('Data toko berhasil diubah.'),
-                                  backgroundColor: Colors.green,
-                                ),
+                              if (!mounted) return;
+                              await AppPopupDialog.showSuccess(
+                                this.context,
+                                title: 'Data Toko Diperbarui',
+                                message: 'Perubahan informasi toko berhasil disimpan.',
                               );
                             } catch (e) {
-                              messenger.showSnackBar(
-                                SnackBar(
-                                  content: Text('Gagal mengubah data toko: $e'),
-                                  backgroundColor: Colors.red,
-                                ),
+                              if (!mounted) return;
+                              await AppPopupDialog.showError(
+                                this.context,
+                                title: 'Gagal Mengubah Data',
+                                message: 'Terjadi kendala saat menyimpan perubahan toko: $e',
                               );
                             }
                           },
@@ -845,22 +840,21 @@ class _AdminMerchantManagementScreenState
               foregroundColor: Colors.white,
             ),
             onPressed: () async {
-              final messenger = ScaffoldMessenger.of(context);
               Navigator.pop(ctx);
               try {
                 await AdminMerchantService.deleteMerchant(merchant.id);
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text('Toko "${merchant.name}" berhasil dihapus.'),
-                    backgroundColor: Colors.red,
-                  ),
+                if (!mounted) return;
+                await AppPopupDialog.showWarning(
+                  context,
+                  title: 'Toko Dihapus',
+                  message: 'Toko "${merchant.name}" telah dihapus dari daftar merchant.',
                 );
               } catch (e) {
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text('Gagal menghapus toko: $e'),
-                    backgroundColor: Colors.red,
-                  ),
+                if (!mounted) return;
+                await AppPopupDialog.showError(
+                  context,
+                  title: 'Gagal Menghapus Toko',
+                  message: 'Terjadi kendala saat menghapus toko: $e',
                 );
               }
             },
@@ -1395,17 +1389,15 @@ class _AdminMerchantManagementScreenState
                             value: merchant.isOpen,
                             activeColor: kPrimary,
                             onChanged: (val) async {
-                              final messenger = ScaffoldMessenger.of(context);
                               try {
                                 await AdminMerchantService.toggleStoreOpen(
                                     merchant.id, val);
                               } catch (e) {
-                                messenger.showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                        'Gagal mengubah status toko: $e'),
-                                    backgroundColor: Colors.red,
-                                  ),
+                                if (!mounted) return;
+                                await AppPopupDialog.showError(
+                                  context,
+                                  title: 'Gagal Mengubah Status Toko',
+                                  message: 'Tidak dapat memperbarui status buka/tutup toko: $e',
                                 );
                               }
                             },
