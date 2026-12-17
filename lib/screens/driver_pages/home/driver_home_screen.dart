@@ -84,9 +84,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     _listenDriverProfile();
     _initDeviceGps();
     _presenceTimer = Timer.periodic(
-      const Duration(seconds: 120),
+      const Duration(seconds: 60),
       (_) {
-        if (_effectiveOnline) _syncPresence();
+        if (_effectiveOnline) _syncPresence(force: true);
       },
     );
   }
@@ -153,7 +153,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       });
       if (!_didInitialPresenceSync) {
         _didInitialPresenceSync = true;
-        _syncPresence();
+        _syncPresence(force: true);
       } else if (!canDrive && data['isOnline'] == true) {
         // Hanya paksa offline sekali jika Firestore masih menandai online saat belum disetujui
         _syncPresence(force: true);
@@ -825,6 +825,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
         child: Container(
+          width: double.infinity,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: const Color(0xFF1A1A1A),
@@ -848,50 +849,55 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   color: Colors.white.withOpacity(0.05),
                 ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'SALDO DOMPET GASPAY',
-                    style: TextStyle(
-                      color: Colors.grey,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 1.5,
+              SizedBox(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    const Text(
+                      'SALDO DOMPET GASPAY',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.grey,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.5,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
-                      children: [
-                        const Text(
-                          'Rp',
-                          style: TextStyle(
-                            color: Colors.grey,
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
+                    const SizedBox(height: 8),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.center,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          const Text(
+                            'Rp',
+                            style: TextStyle(
+                              color: Colors.grey,
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          WalletService.formatRupiah(_walletBalance),
-                          style: const TextStyle(
-                            color: kPrimary,
-                            fontSize: 32,
-                            fontWeight: FontWeight.w900,
+                          const SizedBox(width: 4),
+                          Text(
+                            WalletService.formatRupiah(_walletBalance),
+                            style: const TextStyle(
+                              color: kPrimary,
+                              fontSize: 32,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                    const SizedBox(height: 16),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -975,6 +981,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     ],
                   ),
                 ],
+              ),
               ),
             ],
           ),

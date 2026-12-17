@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../../widgets/gas_faces.dart';
+import 'package:gas_kampusapp/services/auth_services.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import '../driver_pages/home/driver_home_screen.dart';
 import '../login_screen.dart';
@@ -932,7 +933,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
           onTap: () async {
-            await FirebaseAuth.instance.signOut();
+            await AuthService().logout();
             if (!context.mounted) return;
             Navigator.pushAndRemoveUntil(
               context,

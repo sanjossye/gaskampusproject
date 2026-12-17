@@ -1,8 +1,8 @@
 import 'dart:math' as math;
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../services/admin_service.dart';
+import '../../services/auth_services.dart';
 import '../../services/wallet_service.dart';
 import '../login_screen.dart';
 import 'admin_theme.dart';
@@ -70,7 +70,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
             ),
             onPressed: () async {
               Navigator.pop(ctx);
-              await FirebaseAuth.instance.signOut();
+              await AuthService().logout();
               if (!mounted) return;
               Navigator.pushAndRemoveUntil(
                 context,

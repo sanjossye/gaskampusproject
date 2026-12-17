@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gas_kampusapp/models/voucher_model.dart';
+import 'package:gas_kampusapp/services/voucher_service.dart';
 
 void main() {
   group('VoucherModel toMap() / fromMap() & copyWith()', () {
@@ -76,6 +77,76 @@ void main() {
       expect(updated.title, base.title);
       expect(updated.isActive, isFalse);
       expect(updated.discountValue, 5000);
+    });
+  });
+
+  group('VoucherService.calculateDiscount & ClaimedVoucherRecord', () {
+    test('diskon persentase mematuhi maxDiscount & minOrder', () {
+      final v = VoucherModel(
+        id: 'default_1',
+        code: 'MABAGAS',
+        title: 'Diskon 50%',
+        description: 'Min 10rb',
+        discountType: 'percent',
+        discountValue: 50,
+        maxDiscount: 5000,
+        minOrder: 10000,
+        validUntilText: '2026',
+        createdAt: DateTime(2026, 12, 18),
+      );
+      expect(VoucherService.calculateDiscount(v, 8000), 0); // di bawah minOrder
+      expect(VoucherService.calculateDiscount(v, 10000), 5000); // tepat 50% = 5000
+      expect(VoucherService.calculateDiscount(v, 20000), 5000); // dibatasi maxDiscount 5000
+    });
+
+    test('diskon fixed tidak membuat tarif akhir di bawah Rp 1.000', () {
+      final v = VoucherModel(
+        id: 'default_fixed',
+        code: 'HEMAT5K',
+        title: 'Potongan 5rb',
+        description: '',
+        discountType: 'fixed',
+        discountValue: 5000,
+        minOrder: 0,
+        validUntilText: '2026',
+        createdAt: DateTime(2026, 12, 18),
+      );
+      expect(VoucherService.calculateDiscount(v, 12000), 5000);
+      expect(VoucherService.calculateDiscount(v, 4000), 3000); // sisa minimal Rp 1.000
+    });
+
+    test('ClaimedVoucherRecord membedakan status claimed vs used', () {
+      final claimed = ClaimedVoucherRecord.fromMap(
+        {
+          'voucherId': 'v1',
+          'code': 'MABAGAS',
+          'title': 'Diskon Maba',
+          'discountType': 'fixed',
+          'discountValue': 3000,
+          'status': 'claimed',
+          'claimedAt': '2026-12-18T02:00:00',
+        },
+        'v1',
+      );
+      expect(claimed.isAvailableToUse, isTrue);
+      expect(claimed.isUsed, isFalse);
+
+      final used = ClaimedVoucherRecord.fromMap(
+        {
+          'voucherId': 'v1',
+          'code': 'MABAGAS',
+          'title': 'Diskon Maba',
+          'discountType': 'fixed',
+          'discountValue': 3000,
+          'status': 'used',
+          'savedAmount': 3000,
+          'claimedAt': '2026-12-18T02:00:00',
+        },
+        'v1',
+      );
+      expect(used.isAvailableToUse, isFalse);
+      expect(used.isUsed, isTrue);
+      expect(used.savedAmount, 3000);
     });
   });
 }

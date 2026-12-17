@@ -3,9 +3,27 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:latlong2/latlong.dart';
 import '../models/user_model.dart';
+import 'fare_pricing_service.dart';
 import 'map_route_service.dart';
 import 'notification_service.dart';
 import 'wallet_service.dart';
+import 'zone_service.dart';
+
+class TierMatchResult {
+  final int tier;
+  final String? driverId;
+  final String? driverName;
+  final String? destZone;
+
+  const TierMatchResult({
+    required this.tier,
+    this.driverId,
+    this.driverName,
+    this.destZone,
+  });
+
+  bool get isOneWayTier1 => tier == 1;
+}
 
 class _DriverCandidate {
   final String uid;
@@ -14,6 +32,9 @@ class _DriverCandidate {
   final double? distanceMeters;
   final String vehicleBrand;
   final String vehiclePlate;
+  final String? facultas;
+  final String? jurusan;
+  final LatLng? position;
 
   const _DriverCandidate({
     required this.uid,
@@ -22,6 +43,9 @@ class _DriverCandidate {
     required this.distanceMeters,
     required this.vehicleBrand,
     required this.vehiclePlate,
+    this.facultas,
+    this.jurusan,
+    this.position,
   });
 
   bool get isStudentDriver => role == 'driver_kampus';
@@ -41,12 +65,18 @@ class _DriverCandidate {
 ///    otomatis ke semua driver aktif online (Mahasiswa maupun Umum).
 class RideDispatchService {
   static const double _nearbyRadiusMeters = 3000.0;
-  static const int presenceFreshSeconds = 240;
+  static const int presenceFreshSeconds = 600;
   static const int offerTimeoutSeconds = 15;
+  static const int maxSearchTimeoutSeconds = 60;
   static const int _minPresenceWriteIntervalSeconds = 45;
 
   static final Map<String, DateTime> _lastPresenceWriteAt = {};
   static final Map<String, bool> _lastPresenceOnlineState = {};
+
+  static void clearPresenceThrottle() {
+    _lastPresenceWriteAt.clear();
+    _lastPresenceOnlineState.clear();
+  }
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
@@ -62,15 +92,30 @@ class RideDispatchService {
 
   /// Cek apakah sebuah pesanan antar layak ditampilkan & memunculkan notifikasi
   /// ke driver dengan [driverUid] saat ini.
+  ///
+  /// Aturan anti-bocor ketat:
+  /// - Selama `dispatchState == 'dispatching'` -> TIDAK tampil ke siapa pun.
+  /// - Jika `escalatedToGeneralOnly == true` -> HANYA boleh tampil ke `driver_umum`,
+  ///   TIDAK BOLEH bocor kembali ke `driver_kampus`.
+  /// - Jika tawaran ke `driver_kampus` melewati timeout 15 detik -> langsung ditutup
+  ///   untuk `driver_kampus` dan terbuka ke `driver_umum`.
   static bool isOfferOpenForDriver(
     Map<String, dynamic> data,
-    String driverUid,
-  ) {
+    String driverUid, {
+    String? driverRole,
+  }) {
     final st = (data['status'] ?? '').toString();
     if (st != 'searching' && st != 'pending') return false;
 
     final assignedDriver = (data['driverId'] ?? '').toString().trim();
     if (assignedDriver.isNotEmpty) return false;
+
+    // Jika pencarian sudah melewati batas 1 menit, jangan tampilkan ke driver mana pun lagi
+    final createdAt = DateTime.tryParse((data['createdAt'] ?? '').toString());
+    if (createdAt != null &&
+        DateTime.now().difference(createdAt).inSeconds >= maxSearchTimeoutSeconds) {
+      return false;
+    }
 
     final rejected = (data['rejectedDrivers'] as List?)
             ?.map((e) => e.toString())
@@ -78,16 +123,47 @@ class RideDispatchService {
         const <String>[];
     if (rejected.contains(driverUid)) return false;
 
+    final dispatchState = (data['dispatchState'] ?? '').toString().trim();
     final offeredTo = (data['offeredDriverId'] ?? '').toString().trim();
-    // 1. Ditargetkan langsung ke driver ini, atau terbuka untuk semua driver aktif
-    if (offeredTo.isEmpty || offeredTo == driverUid) return true;
+    // 0. Sedang dalam proses pemilihan Tier: jangan tampilkan ke driver mana pun dulu
+    if (dispatchState == 'dispatching' || offeredTo == '__dispatching__') {
+      return false;
+    }
 
-    // 2. Jika target sebelumnya tidak merespons > 15 detik, otomatis terbuka
-    //    ke driver aktif lain agar tidak macet.
+    final isStudentDriver = driverRole == 'driver_kampus';
+    final escalatedGeneralOnly = data['escalatedToGeneralOnly'] == true;
+    // 0b. Sudah dieskalasi ke Driver Umum: tutup total dari seluruh Driver Mahasiswa
+    if (escalatedGeneralOnly && isStudentDriver) {
+      return false;
+    }
+
     final offeredAt = DateTime.tryParse((data['offeredAt'] ?? '').toString());
-    if (offeredAt != null &&
-        DateTime.now().difference(offeredAt).inSeconds >= offerTimeoutSeconds) {
+    final isExpired = offeredAt != null &&
+        DateTime.now().difference(offeredAt).inSeconds >= offerTimeoutSeconds;
+    final offeredRole = (data['offeredDriverRole'] ?? '').toString().trim();
+
+    // 1. Ditargetkan langsung ke driver ini
+    if (offeredTo == driverUid) {
+      // Jika driver mahasiswa tidak merespons hingga timeout 15 detik, langsung tutup
+      // supaya tidak bisa diambil lagi dan lanjut ke Driver Umum.
+      if (isStudentDriver && isExpired) return false;
       return true;
+    }
+
+    // 2. Broadcast terbuka (hanya jika tidak ada target driver spesifik)
+    if (offeredTo.isEmpty) {
+      if (escalatedGeneralOnly && isStudentDriver) return false;
+      return dispatchState == 'broadcast' || dispatchState.isEmpty;
+    }
+
+    // 3. Jika target sebelumnya melewati timeout 15 detik:
+    //    eskalasi HANYA ke Driver Umum (jangan bocor ke Driver Mahasiswa).
+    if (isExpired) {
+      if (isStudentDriver &&
+          (offeredRole == 'driver_kampus' || escalatedGeneralOnly)) {
+        return false;
+      }
+      return driverRole == 'driver_umum' || driverRole == null;
     }
     return false;
   }
@@ -160,26 +236,191 @@ class RideDispatchService {
         .snapshots();
   }
 
+  /// Parse jadwal hari ini (`ScheduleInfo`) dari subkoleksi `users/{uid}/schedules`
+  /// (dengan fallback ke array `jadwalKuliah` di dokumen user).
+  Future<List<ScheduleInfo>> _loadDriverSchedulesForDay(
+    String driverUid,
+    Map<String, dynamic> userData,
+    int weekday,
+  ) async {
+    final result = <ScheduleInfo>[];
+    void parseEntry(Map<String, dynamic> m) {
+      final day = (m['dayOfWeek'] as num?)?.toInt();
+      if (day != weekday) return;
+      final rawStart = (m['startTime'] ?? '').toString().trim();
+      final parts = rawStart.split(':');
+      if (parts.length < 2) return;
+      final h = int.tryParse(parts[0]);
+      final min = int.tryParse(parts[1]);
+      if (h == null || min == null) return;
+      int? endH;
+      int? endM;
+      final rawEnd = (m['endTime'] ?? '').toString().trim();
+      final endParts = rawEnd.split(':');
+      if (endParts.length >= 2) {
+        endH = int.tryParse(endParts[0]);
+        endM = int.tryParse(endParts[1]);
+      }
+      result.add(
+        ScheduleInfo(
+          startHour: h,
+          startMinute: min,
+          endHour: endH,
+          endMinute: endM,
+        ),
+      );
+    }
+
+    try {
+      final snap = await _db
+          .collection('users')
+          .doc(driverUid)
+          .collection('schedules')
+          .where('dayOfWeek', isEqualTo: weekday)
+          .get();
+      for (final d in snap.docs) {
+        parseEntry(d.data());
+      }
+    } catch (_) {}
+
+    if (result.isEmpty && userData['jadwalKuliah'] is List) {
+      for (final raw in (userData['jadwalKuliah'] as List)) {
+        if (raw is Map<String, dynamic>) {
+          parseEntry(raw);
+        } else if (raw is Map) {
+          parseEntry(Map<String, dynamic>.from(raw));
+        }
+      }
+    }
+    return result;
+  }
+
+  /// Evaluasi tier terbaik (`1` = One-Way searah + diskon, `2` = Driver Mahasiswa,
+  /// `3` = Driver Umum) untuk rute `[pickupPos] -> [destPos]` pada saat ini.
+  Future<TierMatchResult> evaluateBestTierForRoute({
+    required LatLng pickupPos,
+    required LatLng destPos,
+    required String serviceType,
+    DateTime? now,
+  }) async {
+    final checkTime = now ?? DateTime.now();
+    try {
+      final zones = await ZoneService.loadZones();
+      await ZoneService.loadDispatchConfig();
+      final destZone = zoneOfPoint(destPos, zones);
+
+      if (serviceType.trim().toLowerCase() != 'gasride') {
+        return TierMatchResult(tier: 2, destZone: destZone);
+      }
+      final pickupInCampus =
+          isInsideCampusArea(pickupPos) || zoneOfPoint(pickupPos, zones) != null;
+      if (destZone == null && !pickupInCampus) {
+        return const TierMatchResult(tier: 2);
+      }
+
+      final snap = await _db
+          .collection('users')
+          .where('isOnline', isEqualTo: true)
+          .get();
+
+      bool hasOnlineStudentDriver = false;
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final role = (data['role'] ?? '').toString();
+        if (role != 'driver_kampus') continue;
+        if (!isDriverPresenceFresh(data)) continue;
+        if (!UserModel.canDriverTakeOrders(data)) continue;
+        final activeOrderId = (data['activeOrderId'] ?? '').toString().trim();
+        if (activeOrderId.isNotEmpty) continue;
+
+        hasOnlineStudentDriver = true;
+        final facultas = (data['facultas'] ?? data['faculty'])?.toString();
+        final jurusan = (data['jurusan'] ?? data['department'])?.toString();
+
+        final schedules = await _loadDriverSchedulesForDay(
+          doc.id,
+          data,
+          checkTime.weekday,
+        );
+        if (schedules.isEmpty) continue;
+
+        final lat = (data['lastLat'] as num?)?.toDouble();
+        final lng = (data['lastLng'] as num?)?.toDouble();
+        final driverPos =
+            (lat != null && lng != null) ? LatLng(lat, lng) : pickupPos;
+
+        final tier = evaluateTier(
+          driverRole: role,
+          driverIsOnline: true,
+          driverFacultas: facultas,
+          driverJurusan: jurusan,
+          driverSchedulesToday: schedules,
+          pickup: pickupPos,
+          destination: destPos,
+          driverPosition: driverPos,
+          now: checkTime,
+          zones: zones,
+          serviceType: serviceType,
+          config: ZoneService.dispatchConfig,
+        );
+
+        if (tier == 1) {
+          return TierMatchResult(
+            tier: 1,
+            driverId: doc.id,
+            driverName: (data['name'] ?? 'Driver Mahasiswa').toString(),
+            destZone: destZone ?? zoneOfPoint(pickupPos, zones),
+          );
+        }
+      }
+
+      return TierMatchResult(
+        tier: hasOnlineStudentDriver ? 2 : 3,
+        destZone: destZone,
+      );
+    } catch (_) {
+      return const TierMatchResult(tier: 2);
+    }
+  }
+
   /// Menentukan dan menawarkan pesanan antar ke driver online yang benar-benar aktif sekarang:
-  /// 1) Driver Mahasiswa terdekat -> 2) Driver Umum terdekat -> 3) Driver aktif lainnya.
+  /// 0) Driver Mahasiswa One-Way Tier 1 -> 1) Driver Mahasiswa terdekat -> 2) Driver Umum terdekat -> 3) Driver aktif lainnya.
   Future<Map<String, dynamic>> dispatchRideOrder({
     required String orderId,
     required LatLng pickupPos,
+    LatLng? destPos,
+    String serviceType = 'GasRide',
     List<String> excludedDriverIds = const [],
+    bool onlyGeneralDrivers = false,
   }) async {
-    final now = DateTime.now().toIso8601String();
+    final nowDt = DateTime.now();
+    final now = nowDt.toIso8601String();
     try {
+      final zones = (!onlyGeneralDrivers && destPos != null)
+          ? await ZoneService.loadZones()
+          : const <CampusZone>[];
+      if (!onlyGeneralDrivers && destPos != null) {
+        await ZoneService.loadDispatchConfig();
+      }
+      final destZone =
+          (!onlyGeneralDrivers && destPos != null) ? zoneOfPoint(destPos, zones) : null;
+
       final snap = await _db
           .collection('users')
           .where('isOnline', isEqualTo: true)
           .get();
 
       final candidates = <_DriverCandidate>[];
+      final tier1Candidates = <_DriverCandidate>[];
       for (final doc in snap.docs) {
         if (excludedDriverIds.contains(doc.id)) continue;
         final data = doc.data();
         final role = (data['role'] ?? '').toString();
-        if (role != 'driver_kampus' && role != 'driver_umum') continue;
+        if (onlyGeneralDrivers) {
+          if (role != 'driver_umum') continue;
+        } else if (role != 'driver_kampus' && role != 'driver_umum') {
+          continue;
+        }
 
         // Hanya pilih driver yang aktif, sudah disetujui Admin, dan heartbeat segar
         if (!isDriverPresenceFresh(data)) continue;
@@ -190,26 +431,59 @@ class RideDispatchService {
 
         final lat = (data['lastLat'] as num?)?.toDouble();
         final lng = (data['lastLng'] as num?)?.toDouble();
-        final double? dist = (lat != null && lng != null)
-            ? MapRouteService.distanceInMeters(pickupPos, LatLng(lat, lng))
+        final driverPos = (lat != null && lng != null) ? LatLng(lat, lng) : null;
+        final double? dist = driverPos != null
+            ? MapRouteService.distanceInMeters(pickupPos, driverPos)
             : null;
 
         final profile = (data['driverProfile'] as Map<String, dynamic>?) ?? {};
-        candidates.add(
-          _DriverCandidate(
-            uid: doc.id,
-            name: (data['name'] ?? 'Driver GasKampus').toString(),
-            role: role,
-            distanceMeters: dist,
-            vehicleBrand: (data['vehicleBrand'] ??
-                    profile['vehicleBrand'] ??
-                    'Motor Kampus')
-                .toString(),
-            vehiclePlate:
-                (data['vehiclePlate'] ?? profile['vehiclePlate'] ?? '-')
-                    .toString(),
-          ),
+        final facultas = (data['facultas'] ?? data['faculty'])?.toString();
+        final jurusan = (data['jurusan'] ?? data['department'])?.toString();
+        final candidate = _DriverCandidate(
+          uid: doc.id,
+          name: (data['name'] ?? 'Driver GasKampus').toString(),
+          role: role,
+          distanceMeters: dist,
+          vehicleBrand: (data['vehicleBrand'] ??
+                  profile['vehicleBrand'] ??
+                  'Motor Kampus')
+              .toString(),
+          vehiclePlate:
+              (data['vehiclePlate'] ?? profile['vehiclePlate'] ?? '-')
+                  .toString(),
+          facultas: facultas,
+          jurusan: jurusan,
+          position: driverPos,
         );
+        candidates.add(candidate);
+
+        // Evaluasi Tier 1 (One-Way Berangkat / Pulang) untuk Driver Mahasiswa
+        if (role == 'driver_kampus' && destPos != null) {
+          final schedules = await _loadDriverSchedulesForDay(
+            doc.id,
+            data,
+            nowDt.weekday,
+          );
+          if (schedules.isNotEmpty) {
+            final tier = evaluateTier(
+              driverRole: role,
+              driverIsOnline: true,
+              driverFacultas: facultas,
+              driverJurusan: jurusan,
+              driverSchedulesToday: schedules,
+              pickup: pickupPos,
+              destination: destPos,
+              driverPosition: driverPos ?? pickupPos,
+              now: nowDt,
+              zones: zones,
+              serviceType: serviceType,
+              config: ZoneService.dispatchConfig,
+            );
+            if (tier == 1) {
+              tier1Candidates.add(candidate);
+            }
+          }
+        }
       }
 
       int byDistance(_DriverCandidate a, _DriverCandidate b) {
@@ -217,6 +491,8 @@ class RideDispatchService {
         final db = b.distanceMeters ?? double.infinity;
         return da.compareTo(db);
       }
+
+      tier1Candidates.sort(byDistance);
 
       // Prioritas 1: Driver Mahasiswa terdekat (<= 3 km)
       final nearbyStudents = candidates
@@ -248,25 +524,60 @@ class RideDispatchService {
 
       _DriverCandidate? chosen;
       String tierLabel;
+      int matchTier = 2;
 
-      if (nearbyStudents.isNotEmpty) {
+      if (tier1Candidates.isNotEmpty) {
+        chosen = tier1Candidates.first;
+        tierLabel = 'One-Way Tier 1 (Searah Zona $destZone)';
+        matchTier = 1;
+      } else if (nearbyStudents.isNotEmpty) {
         chosen = nearbyStudents.first;
-        tierLabel = 'Driver Mahasiswa Terdekat';
-      } else if (nearbyGeneral.isNotEmpty) {
-        chosen = nearbyGeneral.first;
-        tierLabel = 'Driver Umum Terdekat';
+        tierLabel = 'Tier 2 · Driver Mahasiswa Terdekat';
+        matchTier = 2;
       } else if (activeStudents.isNotEmpty) {
         chosen = activeStudents.first;
-        tierLabel = 'Driver Mahasiswa Aktif';
+        tierLabel = 'Tier 2 · Driver Mahasiswa Aktif';
+        matchTier = 2;
+      } else if (nearbyGeneral.isNotEmpty) {
+        chosen = nearbyGeneral.first;
+        tierLabel = 'Tier 3 · Driver Umum Terdekat';
+        matchTier = 3;
       } else if (activeGeneral.isNotEmpty) {
         chosen = activeGeneral.first;
-        tierLabel = 'Driver Umum Aktif';
+        tierLabel = 'Tier 3 · Driver Umum Aktif';
+        matchTier = 3;
       } else {
         tierLabel = 'Menunggu Driver Aktif Online';
+        matchTier = 2;
       }
+
+      // Jika seluruh driver aktif sudah menolak/timeout (tidak ada kandidat tersisa),
+      // batalkan pesanan otomatis agar tidak menggantung di status Diproses & dana GasPay kembali.
+      if (chosen == null && excludedDriverIds.isNotEmpty) {
+        await cancelRideOrderByPassenger(
+          orderId,
+          reason: 'Semua driver menolak atau sedang tidak tersedia',
+        );
+        return {
+          'status': 'cancelled',
+          'offeredDriverId': null,
+          'dispatchTierLabel': 'Dibatalkan · Semua driver tidak tersedia',
+        };
+      }
+
+      final bool finalGeneralOnly =
+          onlyGeneralDrivers || (chosen != null && chosen.isGeneralDriver);
+      final int oneWayOfferPct =
+          matchTier == 1 ? FarePricingService.oneWayDiscountPercent : 0;
 
       final update = <String, dynamic>{
         'status': 'searching',
+        'matchTier': matchTier,
+        'isOneWayPromo': matchTier == 1,
+        'oneWayDiscountPercent': oneWayOfferPct,
+        'escalatedToGeneralOnly': finalGeneralOnly,
+        if (excludedDriverIds.isNotEmpty) 'rejectedDrivers': excludedDriverIds,
+        'dispatchState': chosen != null ? 'offered' : 'broadcast',
         'offeredDriverId': chosen?.uid,
         'offeredDriverName': chosen?.name,
         'offeredDriverRole': chosen?.role,
@@ -322,15 +633,37 @@ class RideDispatchService {
         excluded.add(offeredTo);
       }
 
+      // Begitu timeout dari Driver Mahasiswa -> tutup permanen dari Driver Mahasiswa
+      // dan alihkan eksklusif ke Driver Umum (tidak boleh bocor kembali ke Driver Mahasiswa).
+      final offeredRole = (data['offeredDriverRole'] ?? '').toString().trim();
+      final escalateToGeneral =
+          data['escalatedToGeneralOnly'] == true ||
+          offeredRole == 'driver_kampus' ||
+          offeredRole.isEmpty;
+
+      // Kunci dulu sebagai dispatching + simpan rejectedDrivers & escalatedToGeneralOnly
+      await ref.set({
+        'rejectedDrivers': excluded,
+        'escalatedToGeneralOnly': escalateToGeneral,
+        'offeredDriverId': '__dispatching__',
+        'dispatchState': 'dispatching',
+        'isOneWayPromo': false,
+        'oneWayDiscountPercent': 0,
+        'updatedAt': DateTime.now().toIso8601String(),
+      }, SetOptions(merge: true));
+
       await dispatchRideOrder(
         orderId: orderId,
         pickupPos: pickupPos,
         excludedDriverIds: excluded,
+        onlyGeneralDrivers: escalateToGeneral,
       );
     } catch (_) {}
   }
 
   /// Driver menyetujui pesanan antar secara atomik (mencegah diambil 2 driver).
+  /// Evaluasi One-Way (Tier 1) dilakukan TEPAT SAAT driver menyetujui pesanan
+  /// berdasarkan profil, lokasi, dan jadwal driver yang benar-benar mengambil order.
   /// Status langsung berubah ke `onPickup` (driver menjemput user).
   Future<bool> acceptRideOrder({
     required String orderId,
@@ -341,14 +674,75 @@ class RideDispatchService {
     required String vehiclePlate,
     LatLng? driverPos,
   }) async {
-    final now = DateTime.now().toIso8601String();
+    final nowDt = DateTime.now();
+    final now = nowDt.toIso8601String();
     final orderRef = _db.collection('orders').doc(orderId);
     final driverRef = _db.collection('users').doc(driverId);
 
+    // Muat zona, jadwal driver, dan hitung perbandingan rute jalan terpendek (OSRM)
+    // sebelum transaksi agar toleransi mutar <= 1,5 km akurat mengikuti jalan raya nyata.
+    final zones = await ZoneService.loadZones();
+    await ZoneService.loadDispatchConfig();
+    Map<String, dynamic> preDriverData = {};
+    List<ScheduleInfo> driverSchedules = const [];
+    double? realRoadDetourKm;
+    List<LatLng>? directRoutePoints;
+    if (driverRole == 'driver_kampus') {
+      try {
+        final preSnaps = await Future.wait([driverRef.get(), orderRef.get()]);
+        preDriverData = preSnaps[0].data() ?? {};
+        final preOrderData = preSnaps[1].data() ?? {};
+        driverSchedules = await _loadDriverSchedulesForDay(
+          driverId,
+          preDriverData,
+          nowDt.weekday,
+        );
+
+        final pLat = (preOrderData['pickupLat'] as num?)?.toDouble();
+        final pLng = (preOrderData['pickupLng'] as num?)?.toDouble();
+        final dstLat = (preOrderData['destLat'] as num?)?.toDouble();
+        final dstLng = (preOrderData['destLng'] as num?)?.toDouble();
+        final drvLat =
+            driverPos?.latitude ?? (preDriverData['lastLat'] as num?)?.toDouble();
+        final drvLng =
+            driverPos?.longitude ?? (preDriverData['lastLng'] as num?)?.toDouble();
+        if (pLat != null &&
+            pLng != null &&
+            dstLat != null &&
+            dstLng != null &&
+            drvLat != null &&
+            drvLng != null) {
+          final drvCoord = LatLng(drvLat, drvLng);
+          final pickCoord = LatLng(pLat, pLng);
+          final dstCoord = LatLng(dstLat, dstLng);
+          final routes = await Future.wait([
+            MapRouteService.fetchRoadRoute(drvCoord, dstCoord),
+            MapRouteService.fetchRoadRoute(drvCoord, pickCoord),
+            MapRouteService.fetchRoadRoute(pickCoord, dstCoord),
+          ]).timeout(const Duration(milliseconds: 2500));
+          directRoutePoints = routes[0].points;
+          final directKm = routes[0].distanceKm;
+          final viaPickupKm = routes[1].distanceKm + routes[2].distanceKm;
+          realRoadDetourKm = math.max(0.0, viaPickupKm - directKm);
+        }
+      } catch (_) {}
+    }
+
+    int computedTier = driverRole == 'driver_kampus' ? 2 : 3;
+    String oneWayReason = '';
+    double computedDetourKm = 0.0;
+    int oldFareAmount = 0;
+    int finalFareAmount = 0;
+    int baseFareAmount = 0;
+    int oneWayPct = 0;
+    bool refundGasPayDiff = false;
+    String passengerId = '';
+
     final accepted = await _db.runTransaction<bool>((tx) async {
       final driverSnap = await tx.get(driverRef);
+      Map<String, dynamic> driverData = preDriverData;
       if (driverSnap.exists) {
-        final driverData = driverSnap.data() ?? {};
+        driverData = driverSnap.data() ?? {};
         if (!UserModel.canDriverTakeOrders(driverData)) {
           return false;
         }
@@ -364,6 +758,85 @@ class RideDispatchService {
         return false;
       }
 
+      // Guard keras anti-bocor: driver yang sudah menolak/timeout atau Driver Mahasiswa
+      // pada order yang sudah dieskalasi ke Driver Umum TIDAK BOLEH mengambil order ini.
+      final rejected = (data['rejectedDrivers'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const <String>[];
+      if (rejected.contains(driverId)) {
+        return false;
+      }
+      if (data['escalatedToGeneralOnly'] == true &&
+          driverRole == 'driver_kampus') {
+        return false;
+      }
+
+      passengerId = (data['passengerId'] ?? '').toString().trim();
+      oldFareAmount = (data['fareAmount'] as num?)?.toInt() ?? 0;
+      baseFareAmount = (data['baseFareAmount'] as num?)?.toInt() ?? oldFareAmount;
+      finalFareAmount = oldFareAmount;
+
+      // Evaluasi One-Way TEPAT saat driver ini menerima pesanan
+      final pickupLat = (data['pickupLat'] as num?)?.toDouble();
+      final pickupLng = (data['pickupLng'] as num?)?.toDouble();
+      final destLat = (data['destLat'] as num?)?.toDouble();
+      final destLng = (data['destLng'] as num?)?.toDouble();
+      final itemsStr = (data['items'] ?? '').toString().toLowerCase();
+      final svcType = itemsStr.contains('gascar') ? 'GasCar' : 'GasRide';
+
+      final dLat = driverPos?.latitude ?? (driverData['lastLat'] as num?)?.toDouble();
+      final dLng = driverPos?.longitude ?? (driverData['lastLng'] as num?)?.toDouble();
+      final effectiveDriverPos = (dLat != null && dLng != null)
+          ? LatLng(dLat, dLng)
+          : (pickupLat != null && pickupLng != null
+              ? LatLng(pickupLat, pickupLng)
+              : MapRouteService.defaultDriverSpawn);
+
+      if (driverRole == 'driver_kampus' &&
+          pickupLat != null &&
+          pickupLng != null &&
+          destLat != null &&
+          destLng != null) {
+        final facultas =
+            (driverData['facultas'] ?? driverData['faculty'])?.toString();
+        final jurusan =
+            (driverData['jurusan'] ?? driverData['department'])?.toString();
+        final detail = evaluateTierDetail(
+          driverRole: driverRole,
+          driverIsOnline: true,
+          driverFacultas: facultas,
+          driverJurusan: jurusan,
+          driverSchedulesToday: driverSchedules,
+          pickup: LatLng(pickupLat, pickupLng),
+          destination: LatLng(destLat, destLng),
+          driverPosition: effectiveDriverPos,
+          now: nowDt,
+          zones: zones,
+          serviceType: svcType,
+          config: ZoneService.dispatchConfig,
+          roadDetourKmOverride: realRoadDetourKm,
+          driverDirectRoutePoints: directRoutePoints,
+        );
+        computedTier = detail.tier;
+        computedDetourKm = detail.detourKm;
+        oneWayReason = detail.reason;
+      }
+
+      final isOneWay = driverRole == 'driver_kampus' && computedTier == 1;
+      if (isOneWay && baseFareAmount > 0) {
+        final voucherDiff = math.max(0, baseFareAmount - oldFareAmount);
+        final tierFare = FarePricingService.applyTierMultiplier(baseFareAmount, 1);
+        finalFareAmount = math.max(1000, tierFare - voucherDiff);
+        oneWayPct = FarePricingService.oneWayDiscountPercent;
+        refundGasPayDiff =
+            data['walletCharged'] == true && oldFareAmount > finalFareAmount;
+      } else {
+        // Pastikan Driver Umum atau non-One-Way selalu tarif normal (0% potongan One-Way)
+        oneWayPct = 0;
+        finalFareAmount = oldFareAmount;
+      }
+
       tx.set(
         orderRef,
         {
@@ -373,6 +846,14 @@ class RideDispatchService {
           'driverRole': driverRole,
           'driverVehicle': vehicleBrand,
           'driverPlate': vehiclePlate,
+          'matchTier': computedTier,
+          'isOneWayPromo': isOneWay,
+          'baseFareAmount': baseFareAmount,
+          'fareAmount': finalFareAmount,
+          'oneWayDiscountPercent': isOneWay ? oneWayPct : 0,
+          'oneWayDetourKm': double.parse(computedDetourKm.toStringAsFixed(2)),
+          if (oneWayReason.isNotEmpty) 'oneWayReason': oneWayReason,
+          if (isOneWay) 'dispatchTierLabel': 'One-Way Tier 1 (Diskon $oneWayPct%)',
           if (driverPos != null) 'driverLat': driverPos.latitude,
           if (driverPos != null) 'driverLng': driverPos.longitude,
           'offeredDriverId': null,
@@ -394,10 +875,31 @@ class RideDispatchService {
     });
 
     if (accepted) {
+      // Jika penumpang bayar GasPay di awal & ternyata dapat One-Way, kembalikan selisih diskonnya
+      if (refundGasPayDiff && passengerId.isNotEmpty) {
+        final refundAmount = oldFareAmount - finalFareAmount;
+        if (refundAmount > 0) {
+          try {
+            await WalletService().refundOrder(
+              uid: passengerId,
+              amount: refundAmount,
+              relatedOrderId: orderId,
+              description:
+                  'Cashback Promo One-Way ($oneWayPct%) pesanan #$orderId',
+            );
+          } catch (_) {}
+        }
+      }
+
+      final isOneWay = computedTier == 1;
       await NotificationService.addNotification(
         uid: driverId,
-        title: 'Pesanan Antar Diterima',
-        body: 'Anda mengambil pesanan antar #$orderId. Segera jemput penumpang di titik pickup.',
+        title: isOneWay
+            ? 'Pesanan One-Way Diterima! (Diskon $oneWayPct%)'
+            : 'Pesanan Antar Diterima',
+        body: isOneWay
+            ? 'Anda mendapat penumpang One-Way searah! Harga asli ${FarePricingService.formatRupiah(baseFareAmount)} → Potongan $oneWayPct% → ${FarePricingService.formatRupiah(finalFareAmount)}.'
+            : 'Anda mengambil pesanan antar #$orderId. Segera jemput penumpang di titik pickup.',
         type: 'order',
         relatedId: orderId,
       );
@@ -424,9 +926,18 @@ class RideDispatchService {
       existingRejected.add(driverId);
     }
 
+    final offeredRole = (data['offeredDriverRole'] ?? '').toString().trim();
+    final escalateToGeneral =
+        data['escalatedToGeneralOnly'] == true ||
+        offeredRole == 'driver_kampus';
+
     await orderRef.set({
       'rejectedDrivers': existingRejected,
-      'offeredDriverId': null,
+      'escalatedToGeneralOnly': escalateToGeneral,
+      'offeredDriverId': '__dispatching__',
+      'dispatchState': 'dispatching',
+      'isOneWayPromo': false,
+      'oneWayDiscountPercent': 0,
       'updatedAt': now,
     }, SetOptions(merge: true));
 
@@ -440,6 +951,7 @@ class RideDispatchService {
       orderId: orderId,
       pickupPos: pickupPos,
       excludedDriverIds: existingRejected,
+      onlyGeneralDrivers: escalateToGeneral,
     );
   }
 

@@ -10,6 +10,9 @@ import '../../../services/map_route_service.dart';
 import '../../../services/rating_service.dart';
 import '../../../services/ride_dispatch_service.dart';
 import '../../../services/wallet_service.dart';
+import '../../../services/zone_service.dart';
+import '../../driver_pages/home/driver_home_screen.dart';
+import '../driver_umum_home_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kPrimaryDeep = Color(0xFF65A30D);
@@ -94,6 +97,8 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
   StreamSubscription<DriverGpsResult>? _gpsSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _orderSub;
   DateTime _lastFirestoreSync = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastOrderLocSync = DateTime.fromMillisecondsSinceEpoch(0);
+  String _receiptNumber = '';
 
   bool get _isOnTrip => _status == 'onTrip';
   bool get _isArrived => _status == 'arrived';
@@ -179,6 +184,10 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
             final nextStatus = _normalizeStatus(
               (data['status'] ?? _status).toString(),
             );
+            final receiptNo = (data['receiptNumber'] ?? '').toString().trim();
+            if (receiptNo.isNotEmpty && receiptNo != _receiptNumber) {
+              _receiptNumber = receiptNo;
+            }
 
             if (nextStatus == 'cancelled') {
               _simulationTimer?.cancel();
@@ -189,8 +198,49 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                   behavior: SnackBarBehavior.floating,
                 ),
               );
-              Navigator.of(context).maybePop();
+              _returnToHome();
               return;
+            }
+
+            final remoteLat = (data['driverLat'] as num?)?.toDouble();
+            final remoteLng = (data['driverLng'] as num?)?.toDouble();
+            final remoteHeading = (data['driverHeading'] as num?)?.toDouble();
+            if (remoteLat != null &&
+                remoteLng != null &&
+                !_isSimulating &&
+                !_isCompleted) {
+              final remotePos = LatLng(remoteLat, remoteLng);
+              final moved = MapRouteService.distanceInMeters(
+                _driverLatLng,
+                remotePos,
+              );
+              if (moved > 2.0) {
+                final distM = MapRouteService.distanceInMeters(
+                  remotePos,
+                  _activeTarget,
+                );
+                final distKm = math.max(0.0, distM / 1000.0);
+                setState(() {
+                  _driverLatLng = remotePos;
+                  if (remoteHeading != null) {
+                    _driverHeading = remoteHeading;
+                  }
+                  if (!_isArrived) {
+                    _distanceKm = distKm;
+                    _etaMinutes = distKm <= 0.05
+                        ? 0
+                        : math.max(1, ((distKm / 24.0) * 60.0).ceil());
+                  }
+                });
+                if (_isMapReady) {
+                  try {
+                    _mapController.move(
+                      remotePos,
+                      math.max(_mapController.camera.zoom, 15.2),
+                    );
+                  } catch (_) {}
+                }
+              }
             }
 
             if (nextStatus != _status) {
@@ -350,8 +400,31 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     });
   }
 
-  void _syncDriverLocationThrottled({bool force = false}) {
+  void _syncDriverLocationThrottled({
+    bool force = false,
+    bool isSim = false,
+  }) {
     final now = DateTime.now();
+    final isRealOrder =
+        widget.orderId.isNotEmpty && !widget.orderId.startsWith('order_live_');
+
+    // Sinkron posisi real-time ke dokumen order agar layar Mahasiswa ikut bergerak paralel
+    final orderMinMs = isSim ? 900 : 3000;
+    if (isRealOrder &&
+        (force || now.difference(_lastOrderLocSync).inMilliseconds >= orderMinMs)) {
+      _lastOrderLocSync = now;
+      FirebaseFirestore.instance
+          .collection('orders')
+          .doc(widget.orderId)
+          .set({
+            'driverLat': _driverLatLng.latitude,
+            'driverLng': _driverLatLng.longitude,
+            'driverHeading': _driverHeading,
+            'driverLocUpdatedAt': now.toIso8601String(),
+          }, SetOptions(merge: true))
+          .catchError((_) {});
+    }
+
     if (!force && now.difference(_lastFirestoreSync).inSeconds < 10) return;
     _lastFirestoreSync = now;
 
@@ -397,8 +470,21 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       return;
     }
 
+    if (_isCompleted) return;
+
     if (_simulationIndex >= _simulationPath.length - 1) {
-      _simulationIndex = 0;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _isOnTrip
+                ? 'Motor sudah tiba di tujuan! Tekan tombol Selesai di bawah.'
+                : 'Motor sudah tiba di titik jemput! Ubah status ke Sudah Sampai.',
+          ),
+          backgroundColor: const Color(0xFF16A34A),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
     }
 
     setState(() => _isSimulating = true);
@@ -410,9 +496,11 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         _simulationTimer?.cancel();
         setState(() {
           _isSimulating = false;
+          _driverLatLng = _activeTarget;
           _distanceKm = 0.0;
           _etaMinutes = 0;
         });
+        _syncDriverLocationThrottled(force: true, isSim: true);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -453,7 +541,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
           _mapController.move(next, targetZoom);
         } catch (_) {}
       }
-      _syncDriverLocationThrottled();
+      _syncDriverLocationThrottled(isSim: true);
     });
   }
 
@@ -506,9 +594,90 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     );
   }
 
+  Future<String> _ensureReceiptNumber() async {
+    if (_receiptNumber.trim().isNotEmpty) return _receiptNumber.trim();
+    final isRealOrder =
+        widget.orderId.isNotEmpty && !widget.orderId.startsWith('order_live_');
+    if (isRealOrder) {
+      try {
+        final snap = await FirebaseFirestore.instance
+            .collection('orders')
+            .doc(widget.orderId)
+            .get();
+        final existing = (snap.data()?['receiptNumber'] ?? '').toString().trim();
+        if (existing.isNotEmpty) {
+          _receiptNumber = existing;
+          return existing;
+        }
+      } catch (_) {}
+    }
+    final generated = generateReceiptNumber();
+    _receiptNumber = generated;
+    if (isRealOrder) {
+      FirebaseFirestore.instance
+          .collection('orders')
+          .doc(widget.orderId)
+          .set({'receiptNumber': generated}, SetOptions(merge: true))
+          .catchError((_) {});
+    }
+    return generated;
+  }
+
+  Future<void> _returnToHome() async {
+    if (!mounted) return;
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop();
+      return;
+    }
+    String role = 'driver_kampus';
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null) {
+        final snap = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(uid)
+            .get();
+        role = (snap.data()?['role'] ?? 'driver_kampus').toString();
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    final Widget home = role == 'driver_umum'
+        ? const DriverUmumHomeScreen()
+        : const DriverHomeScreen();
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => home),
+      (_) => false,
+    );
+  }
+
   Future<void> _updateStatus(String targetStatus) async {
     if (_isUpdatingStatus || _completedHandled) return;
     if (targetStatus == _status) return;
+
+    // Validasi urutan status (onPickup -> arrived -> onTrip -> completed) & radius <= 500m
+    final targetPos =
+        targetStatus == 'completed' ? _dropoffLatLng : _pickupLatLng;
+    final distMeters = MapRouteService.distanceInMeters(
+      _driverLatLng,
+      targetPos,
+    );
+    final validationError = validateDriverStatusTransition(
+      currentStatus: _status,
+      targetStatus: targetStatus,
+      distanceToTargetMeters: distMeters,
+      maxDistanceMeters: 500.0,
+    );
+    if (validationError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(validationError),
+          backgroundColor: Colors.orange.shade800,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
 
     setState(() => _isUpdatingStatus = true);
     try {
@@ -611,11 +780,22 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
   }
 
   Future<void> _showTripCompletedDialog(DriverSettlement settlement) async {
+    final receiptNo = await _ensureReceiptNumber();
+    if (!mounted) return;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = isDark ? const Color(0xFF1A2210) : Colors.white;
     final tp = isDark ? Colors.white : const Color(0xFF0F172A);
     final ts = isDark ? Colors.white70 : const Color(0xFF64748B);
     int selectedPassengerStars = 0;
+
+    final receiptText = StringBuffer()
+      ..writeln('GasKampus • Resi Perjalanan')
+      ..writeln('No. Resi: $receiptNo')
+      ..writeln('Penumpang: ${widget.passengerName}')
+      ..writeln('Jemput: ${widget.pickupAddress}')
+      ..writeln('Tujuan: ${widget.dropoffAddress}')
+      ..writeln('Tarif: Rp ${WalletService.formatRupiah(settlement.fareAmount)}')
+      ..writeln('Metode: ${widget.paymentMethod}');
 
     await showDialog<void>(
       context: context,
@@ -624,7 +804,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         builder: (dlgCtx, setDlg) => Dialog(
           backgroundColor: bg,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -656,7 +836,79 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                   textAlign: TextAlign.center,
                   style: TextStyle(color: ts, fontSize: 12.5, height: 1.4),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: kPrimary.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: kPrimaryDeep.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.receipt_long_rounded,
+                        size: 16,
+                        color: kPrimaryDeep,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Resi: $receiptNo',
+                          style: TextStyle(
+                            color: tp,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: receiptText.toString().trim()),
+                          );
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Resi $receiptNo berhasil disalin!'),
+                              backgroundColor: const Color(0xFF16A34A),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        },
+                        icon: const Icon(
+                          Icons.copy_rounded,
+                          size: 14,
+                          color: kPrimaryDeep,
+                        ),
+                        label: const Text(
+                          'Salin Resi',
+                          style: TextStyle(
+                            color: kPrimaryDeep,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(14),
@@ -774,7 +1026,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     );
 
     if (mounted) {
-      Navigator.of(context).maybePop();
+      await _returnToHome();
     }
   }
 
@@ -934,7 +1186,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                           _buildTopNavButton(
                             icon: Icons.arrow_back_rounded,
                             isDark: isDark,
-                            onTap: () => Navigator.of(context).maybePop(),
+                            onTap: _returnToHome,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -1297,7 +1549,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                   ? null
                   : () {
                       if (_isCompleted) {
-                        Navigator.of(context).maybePop();
+                        _returnToHome();
                       } else {
                         _updateStatus(_nextPrimaryStatus);
                       }

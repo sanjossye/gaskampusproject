@@ -7,7 +7,9 @@ import 'package:latlong2/latlong.dart';
 import '../screens/driver_umum_pages/orders/driver_umum_navigation_screen.dart';
 import '../screens/main_pages/service_order_screen.dart';
 import '../services/map_route_service.dart';
+import '../services/fare_pricing_service.dart';
 import '../services/merchant_service.dart';
+import 'one_way_fare_card.dart';
 import '../services/ride_dispatch_service.dart';
 import '../services/wallet_service.dart';
 
@@ -159,7 +161,11 @@ class _DriverIncomingOrderListenerState
     if (_openDialogOrderId != null) {
       final match = _latestDocs.where((d) => d.id == _openDialogOrderId);
       final stillOpen = match.isNotEmpty &&
-          RideDispatchService.isOfferOpenForDriver(match.first.data(), uid);
+          RideDispatchService.isOfferOpenForDriver(
+            match.first.data(),
+            uid,
+            driverRole: widget.driverRole,
+          );
       if (!stillOpen && _dialogCtx != null && _dialogCtx!.mounted) {
         Navigator.of(_dialogCtx!).pop();
       }
@@ -181,7 +187,13 @@ class _DriverIncomingOrderListenerState
     if (hasActiveTrip) return;
 
     final eligible = _latestDocs
-        .where((d) => RideDispatchService.isOfferOpenForDriver(d.data(), uid))
+        .where(
+          (d) => RideDispatchService.isOfferOpenForDriver(
+            d.data(),
+            uid,
+            driverRole: widget.driverRole,
+          ),
+        )
         .toList()
       ..sort((a, b) {
         final da = DateTime.tryParse(a.data()['createdAt']?.toString() ?? '');
@@ -208,15 +220,37 @@ class _DriverIncomingOrderListenerState
     final dest = (data['destinationAddress'] ?? '-').toString();
     final items = (data['items'] ?? 'Layanan Antar').toString();
     final fare = (data['fareAmount'] as num?)?.toInt() ?? 0;
+    final rawBaseFare = (data['baseFareAmount'] as num?)?.toInt() ?? fare;
+    final baseFare = rawBaseFare > 0 ? rawBaseFare : fare;
+    // Driver Umum tidak pernah mendapatkan sistem One-Way
+    final isStudentDriver = widget.driverRole == 'driver_kampus';
+    final isOneWay = isStudentDriver &&
+        (data['isOneWayPromo'] == true ||
+            (data['matchTier'] as num?)?.toInt() == 1);
+    final rawPct = (data['oneWayDiscountPercent'] as num?)?.toInt() ?? 0;
+    final discountPct = isOneWay
+        ? (rawPct > 0 ? rawPct : FarePricingService.oneWayDiscountPercent)
+        : 0;
+    final displayFare = (isOneWay && fare >= baseFare && baseFare > 0)
+        ? FarePricingService.applyTierMultiplier(baseFare, 1)
+        : fare;
+    final pricePerKm = (data['pricePerKm'] as num?)?.toInt() ??
+        FarePricingService.effectiveOneKmPrice;
+    final distanceKm = (data['distanceKm'] as num?)?.toDouble() ?? 1.0;
     final method = (data['paymentMethod'] ?? 'GasPay').toString();
-    final tierLabel =
-        (data['dispatchTierLabel'] ?? 'Orderan Antar Masuk').toString();
+    final tierLabel = isStudentDriver
+        ? (data['dispatchTierLabel'] ?? 'Orderan Antar Masuk').toString()
+        : 'Tier 3 · Orderan Driver Umum';
 
     HapticFeedback.heavyImpact();
     AppNotificationStore.add(
-      title: 'Orderan Antar Masuk!',
-      message: '$passengerName · $pickup → $dest (${MerchantService.formatRupiah(fare)})',
-      icon: Icons.two_wheeler_rounded,
+      title: isOneWay
+          ? 'Penumpang One-Way Masuk! (Diskon $discountPct%)'
+          : 'Orderan Antar Masuk!',
+      message: isOneWay
+          ? '$passengerName searah denganmu · Harga asli ${MerchantService.formatRupiah(baseFare)} → Potongan One-Way $discountPct% → ${MerchantService.formatRupiah(displayFare)}'
+          : '$passengerName · $pickup → $dest (${MerchantService.formatRupiah(fare)})',
+      icon: isOneWay ? Icons.bolt_rounded : Icons.two_wheeler_rounded,
       color: _kPrimaryDeep,
     );
 
@@ -260,7 +294,9 @@ class _DriverIncomingOrderListenerState
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Orderan Antar Masuk!',
+                            isOneWay
+                                ? 'Orderan One-Way Masuk!'
+                                : 'Orderan Antar Masuk!',
                             style: TextStyle(
                               color: tp,
                               fontSize: 17,
@@ -269,9 +305,9 @@ class _DriverIncomingOrderListenerState
                           ),
                         ),
                         Text(
-                          MerchantService.formatRupiah(fare),
+                          MerchantService.formatRupiah(displayFare),
                           style: TextStyle(
-                            color: tp,
+                            color: isOneWay ? const Color(0xFF16A34A) : tp,
                             fontSize: 16,
                             fontWeight: FontWeight.w900,
                           ),
@@ -287,6 +323,17 @@ class _DriverIncomingOrderListenerState
                         fontWeight: FontWeight.w700,
                       ),
                     ),
+                    if (isOneWay) ...[
+                      const SizedBox(height: 12),
+                      OneWayFareBreakdownCard(
+                        baseFare: baseFare > displayFare ? baseFare : displayFare,
+                        finalFare: displayFare,
+                        pricePerKm: pricePerKm,
+                        distanceKm: distanceKm,
+                        discountPercent: discountPct,
+                        badgeSubtitle: 'Penumpang Searah',
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     Divider(color: border, height: 1),
                     const SizedBox(height: 12),
@@ -368,14 +415,73 @@ class _DriverIncomingOrderListenerState
                                     }
                                     if (ok) {
                                       widget.onOrderAccepted?.call();
+                                      Map<String, dynamic> freshData = {
+                                        ...data,
+                                        'status': 'onPickup',
+                                      };
+                                      try {
+                                        final snap = await FirebaseFirestore
+                                            .instance
+                                            .collection('orders')
+                                            .doc(doc.id)
+                                            .get();
+                                        if (snap.exists &&
+                                            snap.data() != null) {
+                                          freshData = snap.data()!;
+                                        }
+                                      } catch (_) {}
+
+                                      final acceptedOneWay =
+                                          freshData['isOneWayPromo'] == true ||
+                                              (freshData['matchTier'] as num?)
+                                                      ?.toInt() ==
+                                                  1;
+                                      final finalFare =
+                                          (freshData['fareAmount'] as num?)
+                                                  ?.toInt() ??
+                                              fare;
+                                      final origFare =
+                                          (freshData['baseFareAmount'] as num?)
+                                                  ?.toInt() ??
+                                              finalFare;
+                                      final rawFreshPct = (freshData[
+                                                      'oneWayDiscountPercent']
+                                                  as num?)
+                                              ?.toInt() ??
+                                          0;
+                                      final pct = rawFreshPct > 0
+                                          ? rawFreshPct
+                                          : FarePricingService
+                                              .oneWayDiscountPercent;
+                                      if (acceptedOneWay) {
+                                        AppNotificationStore.add(
+                                          title:
+                                              'One-Way Aktif! (Diskon $pct%)',
+                                          message:
+                                              'Kamu dapat penumpang One-Way ($passengerName). Harga asli ${MerchantService.formatRupiah(origFare)} → Potongan $pct% → ${MerchantService.formatRupiah(finalFare)}.',
+                                          icon: Icons.bolt_rounded,
+                                          color: const Color(0xFF16A34A),
+                                        );
+                                      }
                                       if (mounted) {
+                                        if (acceptedOneWay) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(
+                                              behavior:
+                                                  SnackBarBehavior.floating,
+                                              backgroundColor:
+                                                  const Color(0xFF16A34A),
+                                              content: Text(
+                                                'One-Way Aktif (-$pct%)! Harga asli ${MerchantService.formatRupiah(origFare)} → ${MerchantService.formatRupiah(finalFare)}',
+                                              ),
+                                            ),
+                                          );
+                                        }
                                         openDriverRideNavigation(
                                           context,
                                           orderId: doc.id,
-                                          data: {
-                                            ...data,
-                                            'status': 'onPickup',
-                                          },
+                                          data: freshData,
                                         );
                                       }
                                     } else if (mounted) {
@@ -649,7 +755,11 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
             ? <QueryDocumentSnapshot<Map<String, dynamic>>>[]
             : docs
                 .where(
-                  (d) => RideDispatchService.isOfferOpenForDriver(d.data(), uid),
+                  (d) => RideDispatchService.isOfferOpenForDriver(
+                    d.data(),
+                    uid,
+                    driverRole: widget.driverRole,
+                  ),
                 )
                 .toList()
           ..sort((a, b) {
@@ -745,13 +855,31 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
     final dest = (data['destinationAddress'] ?? '-').toString();
     final items = (data['items'] ?? 'GasRide').toString();
     final fare = (data['fareAmount'] as num?)?.toInt() ?? 0;
+    final rawBaseFare = (data['baseFareAmount'] as num?)?.toInt() ?? fare;
+    final baseFare = rawBaseFare > 0 ? rawBaseFare : fare;
+    // Driver Umum tidak pernah mendapatkan sistem One-Way
+    final isStudentDriver = widget.driverRole == 'driver_kampus';
+    final isOneWay = isStudentDriver &&
+        (data['isOneWayPromo'] == true ||
+            (data['matchTier'] as num?)?.toInt() == 1);
+    final rawPct = (data['oneWayDiscountPercent'] as num?)?.toInt() ?? 0;
+    final discountPct = isOneWay
+        ? (rawPct > 0 ? rawPct : FarePricingService.oneWayDiscountPercent)
+        : 0;
+    final displayFare = (isOneWay && fare >= baseFare && baseFare > 0)
+        ? FarePricingService.applyTierMultiplier(baseFare, 1)
+        : fare;
+    final pricePerKm = (data['pricePerKm'] as num?)?.toInt() ??
+        FarePricingService.effectiveOneKmPrice;
+    final orderDistKm = (data['distanceKm'] as num?)?.toDouble() ?? 1.0;
     final method = (data['paymentMethod'] ?? 'GasPay').toString();
-    final tierLabel =
-        (data['dispatchTierLabel'] ?? 'Order Masuk Driver Aktif').toString();
+    final tierLabel = isStudentDriver
+        ? (data['dispatchTierLabel'] ?? 'Order Masuk Driver Aktif').toString()
+        : 'Tier 3 · Orderan Driver Umum';
     final distKm = (data['offeredDistanceKm'] as num?)?.toDouble();
     final busy = _busyIds.contains(doc.id);
     final settlementPreview = WalletService.calculateDriverSettlement(
-      fareAmount: fare,
+      fareAmount: displayFare,
       driverRole: widget.driverRole,
       paymentMethod: method,
     );
@@ -762,7 +890,10 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: _kPrimary, width: 1.8),
+        border: Border.all(
+          color: isOneWay ? const Color(0xFF16A34A) : _kPrimary,
+          width: 1.8,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -781,16 +912,40 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
                   ),
                 ),
               ),
+              if (isOneWay && baseFare > displayFare) ...[
+                Text(
+                  MerchantService.formatRupiah(baseFare),
+                  style: TextStyle(
+                    color: ts,
+                    fontSize: 12,
+                    decoration: TextDecoration.lineThrough,
+                    decorationColor: Colors.redAccent,
+                    decorationThickness: 2,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               Text(
-                MerchantService.formatRupiah(fare),
+                MerchantService.formatRupiah(displayFare),
                 style: TextStyle(
-                  color: tp,
+                  color: isOneWay ? const Color(0xFF16A34A) : tp,
                   fontSize: 15,
                   fontWeight: FontWeight.w900,
                 ),
               ),
             ],
           ),
+          if (isOneWay) ...[
+            const SizedBox(height: 10),
+            OneWayFareBreakdownCard(
+              baseFare: baseFare > displayFare ? baseFare : displayFare,
+              finalFare: displayFare,
+              pricePerKm: pricePerKm,
+              distanceKm: orderDistKm,
+              discountPercent: discountPct,
+              badgeSubtitle: 'Penumpang Searah',
+            ),
+          ],
           const SizedBox(height: 8),
           Text(
             '$passengerName · $items',
@@ -869,16 +1024,68 @@ class _DriverRideOrdersSectionState extends State<DriverRideOrdersSection> {
                               vehiclePlate: widget.vehiclePlate,
                               driverPos: widget.driverPosition,
                             );
-                            if (ok && mounted) {
-                              openDriverRideNavigation(
-                                context,
-                                orderId: doc.id,
-                                data: {
-                                  ...data,
-                                  'status': 'onPickup',
-                                },
-                              );
-                            } else if (!ok && mounted) {
+                            if (ok) {
+                              Map<String, dynamic> freshData = {
+                                ...data,
+                                'status': 'onPickup',
+                              };
+                              try {
+                                final snap = await FirebaseFirestore.instance
+                                    .collection('orders')
+                                    .doc(doc.id)
+                                    .get();
+                                if (snap.exists && snap.data() != null) {
+                                  freshData = snap.data()!;
+                                }
+                              } catch (_) {}
+
+                              final acceptedOneWay =
+                                  freshData['isOneWayPromo'] == true ||
+                                      (freshData['matchTier'] as num?)
+                                              ?.toInt() ==
+                                          1;
+                              final finalFare =
+                                  (freshData['fareAmount'] as num?)?.toInt() ??
+                                      fare;
+                              final origFare =
+                                  (freshData['baseFareAmount'] as num?)
+                                          ?.toInt() ??
+                                      finalFare;
+                              final rawFreshPct = (freshData['oneWayDiscountPercent']
+                                          as num?)
+                                      ?.toInt() ??
+                                  0;
+                              final pct = rawFreshPct > 0
+                                  ? rawFreshPct
+                                  : FarePricingService.oneWayDiscountPercent;
+                              if (acceptedOneWay) {
+                                AppNotificationStore.add(
+                                  title: 'One-Way Aktif! (Diskon $pct%)',
+                                  message:
+                                      'Kamu dapat penumpang One-Way ($passengerName). Harga asli ${MerchantService.formatRupiah(origFare)} → Potongan $pct% → ${MerchantService.formatRupiah(finalFare)}.',
+                                  icon: Icons.bolt_rounded,
+                                  color: const Color(0xFF16A34A),
+                                );
+                              }
+                              if (mounted) {
+                                if (acceptedOneWay) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      behavior: SnackBarBehavior.floating,
+                                      backgroundColor: const Color(0xFF16A34A),
+                                      content: Text(
+                                        'One-Way Aktif (-$pct%)! Harga asli ${MerchantService.formatRupiah(origFare)} → ${MerchantService.formatRupiah(finalFare)}',
+                                      ),
+                                    ),
+                                  );
+                                }
+                                openDriverRideNavigation(
+                                  context,
+                                  orderId: doc.id,
+                                  data: freshData,
+                                );
+                              }
+                            } else if (mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   behavior: SnackBarBehavior.floating,

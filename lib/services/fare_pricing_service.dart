@@ -83,6 +83,14 @@ class FarePricingService {
   static double get tier1Multiplier => _tier1Multiplier;
   static int? get accountCustomFarePerKm => _accountCustomFarePerKm;
 
+  /// Persentase diskon One-Way aktif (default 30%, dijamin tidak pernah 0%).
+  static int get oneWayDiscountPercent {
+    final m = (_tier1Multiplier > 0.0 && _tier1Multiplier <= 0.95)
+        ? _tier1Multiplier
+        : 0.70;
+    return ((1.0 - m) * 100).round().clamp(5, 90);
+  }
+
   /// Harga efektif untuk jarak 1 km pada akun yang sedang aktif
   static int get effectiveOneKmPrice {
     if (_accountCustomFarePerKm != null && _accountCustomFarePerKm! > 0) {
@@ -120,7 +128,8 @@ class FarePricingService {
     if (data.containsKey('tier1Multiplier')) {
       final raw = data['tier1Multiplier'];
       final double parsed = (raw is num) ? raw.toDouble() : -1.0;
-      final double validM = (parsed > 0.0 && parsed <= 1.0) ? parsed : 0.70;
+      // Harus <= 0.95 agar diskon One-Way tidak pernah menjadi 0% secara tidak sengaja (default 0.70 = 30%)
+      final double validM = (parsed > 0.0 && parsed <= 0.95) ? parsed : 0.70;
       if (validM != _tier1Multiplier) {
         _tier1Multiplier = validM;
         changed = true;
@@ -338,7 +347,7 @@ class FarePricingService {
     }
     if (tier1Multiplier != null) {
       _tier1Multiplier =
-          (tier1Multiplier > 0.0 && tier1Multiplier <= 1.0) ? tier1Multiplier : 0.70;
+          (tier1Multiplier > 0.0 && tier1Multiplier <= 0.95) ? tier1Multiplier : 0.70;
     }
     _notifyListeners();
 
@@ -398,7 +407,7 @@ class FarePricingService {
   static int applyTierMultiplier(int baseFare, int tier, {double? customMultiplier}) {
     if (tier == 1) {
       final rawM = customMultiplier ?? _tier1Multiplier;
-      final m = (rawM > 0.0 && rawM <= 1.0) ? rawM : 0.70;
+      final m = (rawM > 0.0 && rawM <= 0.95) ? rawM : 0.70;
       return ((baseFare * m) / 500).round() * 500;
     }
     return baseFare;

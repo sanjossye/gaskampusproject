@@ -5,15 +5,20 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import '../../models/voucher_model.dart';
 import '../../services/map_route_service.dart';
 import '../../services/fare_pricing_service.dart';
+import '../../services/form_draft_store.dart';
 import '../../services/rating_service.dart';
 import '../../services/ride_dispatch_service.dart';
+import '../../services/voucher_service.dart';
 import '../../services/wallet_service.dart';
+import '../../services/zone_service.dart';
 import '../../widgets/cancel_reason_sheet.dart';
 import '../../widgets/gas_faces.dart';
 import '../../widgets/insufficient_gaspay_sheet.dart';
 import '../../widgets/location_map_picker_screen.dart';
+import '../../widgets/one_way_fare_card.dart';
 import '../payment_success_screen.dart';
 import 'service_order_screen.dart';
 import 'food_order_tracking_screen.dart';
@@ -246,6 +251,7 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
 
   // State untuk Opsi Lainnya (Catatan, Voucher, Penumpang Lain, Jadwal)
   String _driverNote = '';
+  String? _selectedVoucherId;
   String? _selectedVoucherTitle;
   int _voucherDiscount = 0;
   String? _otherPassengerInfo;
@@ -261,6 +267,9 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
   LatLng _pickupPos = MapRouteService.lastKnownDriverGps?.position ??
       MapRouteService.defaultKampusCenter;
   String _detectedPickupAddress = '';
+  bool _isManualPickup = false;
+  LatLng? _customPickupPos;
+  int _pickupSelectionEpoch = 0;
   LatLng _destPos = MapRouteService.resolveCoordinate('Gedung Biro Rektor USU');
   LatLng? _customTappedDestPos;
   String _customTappedDestAddress = '';
@@ -290,14 +299,74 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
     FarePricingService.init();
     FarePricingService.versionNotifier.addListener(_onFareUpdated);
     _listenWalletBalance();
+
+    // Pulihkan draft input sebelumnya agar tidak hilang saat berpindah halaman/tab
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final draft = FormDraftStore.getRideDraft(uid);
+    if (draft != null) {
+      _selectedService = draft.selectedService;
+      _selectedPayment = draft.selectedPayment;
+      _driverNote = draft.driverNote;
+      _selectedVoucherId = draft.selectedVoucherId;
+      _selectedVoucherTitle = draft.selectedVoucherTitle;
+      _voucherDiscount = draft.voucherDiscount;
+      _otherPassengerInfo = draft.otherPassengerInfo;
+      _scheduledTimeLabel = draft.scheduledTimeLabel;
+      if (draft.isManualPickup &&
+          draft.pickupPos != null &&
+          draft.pickupAddress.trim().isNotEmpty) {
+        _isManualPickup = true;
+        _customPickupPos = draft.pickupPos;
+        _pickupPos = draft.pickupPos!;
+        _pickupController.text = draft.pickupAddress;
+        _pickupSelectionEpoch++;
+      }
+      if (draft.destAddress.trim().isNotEmpty) {
+        _destinationController.text = draft.destAddress;
+        if (draft.destPos != null) {
+          _destPos = draft.destPos!;
+          _customTappedDestPos = draft.destPos;
+          _customTappedDestAddress = draft.destAddress;
+        }
+      }
+    }
+
     if (widget.initialDestination != null &&
         widget.initialDestination!.trim().isNotEmpty) {
       _destinationController.text = widget.initialDestination!.trim();
     }
     _destinationController.addListener(_onDestChanged);
     _pickupController.addListener(_onDestChanged);
-    _detectDevicePickup(forceResetPickup: true);
+    _detectDevicePickup(forceResetPickup: !_isManualPickup);
     _startLiveGpsListener();
+    if (_isManualPickup) {
+      _refreshPreviewRoute();
+    }
+  }
+
+  void _saveDraft() {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final rawPickup = _pickupController.text.trim();
+    final pickupText =
+        rawPickup == 'Mendeteksi lokasi perangkat...' ? '' : rawPickup;
+    FormDraftStore.saveRideDraft(
+      uid,
+      RideOrderDraft(
+        pickupAddress: pickupText,
+        pickupPos: _isManualPickup ? (_customPickupPos ?? _pickupPos) : null,
+        isManualPickup: _isManualPickup,
+        destAddress: _destinationController.text.trim(),
+        destPos: _customTappedDestPos ?? _destPos,
+        selectedService: _selectedService,
+        selectedPayment: _selectedPayment,
+        driverNote: _driverNote,
+        selectedVoucherId: _selectedVoucherId,
+        selectedVoucherTitle: _selectedVoucherTitle,
+        voucherDiscount: _voucherDiscount,
+        otherPassengerInfo: _otherPassengerInfo,
+        scheduledTimeLabel: _scheduledTimeLabel,
+      ),
+    );
   }
 
   void _onFareUpdated() {
@@ -323,9 +392,10 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
     _gpsLiveSub = MapRouteService.watchDriverPosition().listen((liveGps) {
       if (!mounted) return;
       final isUsingCurrentGps =
-          _pickupController.text.trim().isEmpty ||
-          _pickupController.text.trim() == 'Mendeteksi lokasi perangkat...' ||
-          _pickupController.text.trim() == _detectedPickupAddress;
+          !_isManualPickup &&
+          (_pickupController.text.trim().isEmpty ||
+              _pickupController.text.trim() == 'Mendeteksi lokasi perangkat...' ||
+              _pickupController.text.trim() == _detectedPickupAddress);
       setState(() {
         _devicePos = liveGps.position;
         if (isUsingCurrentGps) {
@@ -348,6 +418,7 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
 
   void _onDestChanged() {
     if (!mounted) return;
+    _saveDraft();
     setState(() {});
     _routeDebounce?.cancel();
     _routeDebounce = Timer(
@@ -357,24 +428,102 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
   }
 
   Future<void> _detectDevicePickup({bool forceResetPickup = false}) async {
+    if (forceResetPickup) {
+      _pickupSelectionEpoch++;
+      _isManualPickup = false;
+      _customPickupPos = null;
+    }
+    final epoch = _pickupSelectionEpoch;
     final gps = await MapRouteService.getCurrentDriverPosition(
       campusFallback: MapRouteService.defaultKampusCenter,
     );
     if (!mounted) return;
+    final bool canApplyPickup =
+        epoch == _pickupSelectionEpoch && !_isManualPickup;
     setState(() {
       _devicePos = gps.position;
-      _pickupPos = gps.position;
+      if (canApplyPickup) {
+        _pickupPos = gps.position;
+      }
     });
 
     final street = await MapRouteService.reverseGeocodePosition(gps.position);
     if (!mounted) return;
     _detectedPickupAddress = street;
+    if (epoch != _pickupSelectionEpoch || _isManualPickup) return;
     if (forceResetPickup ||
         _pickupController.text == 'Mendeteksi lokasi perangkat...' ||
         _pickupController.text.trim().isEmpty) {
       _pickupController.text = street;
     }
     await _refreshPreviewRoute();
+  }
+
+  Future<void> _showOutOfRangeDialog() async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF1A2210) : Colors.white;
+    final tp = isDark ? Colors.white : const Color(0xFF0F172A);
+    final ts = isDark ? Colors.white70 : const Color(0xFF64748B);
+    await showDialog<void>(
+      context: context,
+      builder: (dlgCtx) => Dialog(
+        backgroundColor: bg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.location_off_rounded,
+                  color: Colors.redAccent,
+                  size: 34,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Tujuan Di Luar Jangkauan',
+                textAlign: TextAlign.center,
+                style: _body(tp, 18, FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Maaf tujuan yang mau dituju diluar range jangkauan',
+                textAlign: TextAlign.center,
+                style: _body(ts, 13.5, FontWeight.w500, h: 1.45),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(dlgCtx).pop(),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kPrimary,
+                    foregroundColor: const Color(0xFF0F172A),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                  child: const Text(
+                    'Mengerti',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _openMapLocationPicker({required bool isPickup}) async {
@@ -404,27 +553,49 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
 
     if (result == null || !mounted) return;
 
+    if (!isPickup && !isWithinServiceArea(result.position)) {
+      await _showOutOfRangeDialog();
+      return;
+    }
+
+    _routeDebounce?.cancel();
     setState(() {
       if (isPickup) {
+        _pickupSelectionEpoch++;
+        final pickedAddr = result.address.trim();
+        final distToDevice = MapRouteService.distanceInMeters(
+          result.position,
+          _devicePos,
+        );
+        final pickedCurrentGps =
+            distToDevice <= 20 &&
+            _detectedPickupAddress.isNotEmpty &&
+            pickedAddr == _detectedPickupAddress.trim();
+        _isManualPickup = !pickedCurrentGps;
+        _customPickupPos = _isManualPickup ? result.position : null;
         _pickupPos = result.position;
-        _detectedPickupAddress = result.address;
-        _pickupController.text = result.address;
+        _pickupController.text = pickedAddr;
       } else {
+        final pickedAddr = result.address.trim();
         _customTappedDestPos = result.position;
-        _customTappedDestAddress = result.address;
+        _customTappedDestAddress = pickedAddr;
         _destPos = result.position;
-        _destinationController.text = result.address;
+        _destinationController.text = pickedAddr;
       }
     });
+    _routeDebounce?.cancel();
     await _refreshPreviewRoute();
   }
 
   Future<void> _refreshPreviewRoute() async {
     final rawPickup = _pickupController.text.trim();
     LatLng pickupLatLng;
-    if (rawPickup.isEmpty ||
-        rawPickup == 'Mendeteksi lokasi perangkat...' ||
-        rawPickup == _detectedPickupAddress) {
+    if (_isManualPickup && _customPickupPos != null) {
+      pickupLatLng = _customPickupPos!;
+    } else if (!_isManualPickup &&
+        (rawPickup.isEmpty ||
+            rawPickup == 'Mendeteksi lokasi perangkat...' ||
+            rawPickup == _detectedPickupAddress)) {
       pickupLatLng = _devicePos;
     } else {
       pickupLatLng = await MapRouteService.searchOrResolveCoordinate(
@@ -485,6 +656,7 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
 
   @override
   void dispose() {
+    _saveDraft();
     FarePricingService.versionNotifier.removeListener(_onFareUpdated);
     _walletSub?.cancel();
     _gpsLiveSub?.cancel();
@@ -499,6 +671,10 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
 
   Future<void> _handleFindDriver() async {
     if (_submittingOrder) return;
+    if (!isWithinServiceArea(_destPos)) {
+      await _showOutOfRangeDialog();
+      return;
+    }
     final rawPickup = _pickupController.text.trim();
     final pickup = (rawPickup.isEmpty ||
             rawPickup == 'Mendeteksi lokasi perangkat...')
@@ -511,7 +687,7 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
         : _destinationController.text.trim();
     final svcLabel = _services[_selectedService]['label'] as String;
 
-    // Hitung tarif resmi dinamis sesuai ketetapan Admin (dikurangi voucher jika aktif)
+    // Hitung tarif normal awal (evaluasi One-Way dilakukan tepat saat driver menerima pesanan)
     final int baseFare = _selectedService == 1
         ? FarePricingService.calculateCarFare(_routeDistanceKm)
         : FarePricingService.calculateMotorFare(_routeDistanceKm);
@@ -566,6 +742,7 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
 
         final docRef = db.collection('orders').doc();
         docId = docRef.id;
+        final receiptNumber = generateReceiptNumber();
 
         // Jika memilih GasPay, potong saldo dompet secara atomik saat order dibuat
         if (_selectedPayment == 0) {
@@ -582,6 +759,9 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
           'passengerId': uid,
           'passengerName': passengerName,
           'driverId': null,
+          'offeredDriverId': '__dispatching__',
+          'dispatchState': 'dispatching',
+          'receiptNumber': receiptNumber,
           'serviceType': 'antar',
           'status': 'searching',
           'items': 'Layanan Antar ($svcLabel)',
@@ -593,6 +773,13 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
           'destLng': _destPos.longitude,
           'note': combinedNote,
           'fareAmount': dynamicFare,
+          'baseFareAmount': baseFare,
+          'pricePerKm': FarePricingService.effectiveOneKmPrice,
+          'oneWayDiscountPercent': 0,
+          'voucherId': _selectedVoucherId,
+          'voucherDiscount': _voucherDiscount,
+          'matchTier': 2,
+          'isOneWayPromo': false,
           'distanceKm': _routeDistanceKm,
           'paymentMethod': paymentCode,
           'paymentStatus': paymentCode == 'Tunai' ? 'unpaid' : 'paid',
@@ -602,10 +789,29 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
           'createdAt': now.toIso8601String(),
         }).timeout(const Duration(seconds: 8));
 
-        // Deteksi & tawarkan otomatis ke driver terdekat / aktif (Mahasiswa -> Umum -> Aktif)
+        // Jika memakai voucher promo, tandai terpakai secara atomik agar hanya bisa dipakai 1×
+        if (_selectedVoucherId != null && _selectedVoucherId!.isNotEmpty) {
+          await VoucherService.redeemClaimedVoucher(
+            uid: uid,
+            voucherId: _selectedVoucherId!,
+            orderId: docId,
+            savedAmount: _voucherDiscount,
+          );
+          if (mounted) {
+            setState(() {
+              _selectedVoucherId = null;
+              _selectedVoucherTitle = null;
+              _voucherDiscount = 0;
+            });
+          }
+        }
+
+        // Deteksi & tawarkan otomatis ke driver terdekat / aktif (One-Way Tier 1 -> Mahasiswa -> Umum)
         await RideDispatchService().dispatchRideOrder(
           orderId: docId,
           pickupPos: _pickupPos,
+          destPos: _destPos,
+          serviceType: svcLabel,
         );
       }
     } on InsufficientBalanceException catch (e) {
@@ -669,6 +875,7 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
       color: const Color(0xFF64748B),
     );
 
+    FormDraftStore.clearRideDraft();
     if (mounted) {
       widget.onFindDriver(
         docId,
@@ -1173,138 +1380,310 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
     );
   }
 
-  void _openVoucherSheet(
+  Future<void> _openVoucherSheet(
     BuildContext sheetCtx,
-    StateSetter setSheet,
+    StateSetter? setSheet,
     bool isDark,
     Color tp,
     Color ts,
     Color cardBg,
     Color borderColor,
-  ) {
-    const vouchers = [
-      {
-        'title': 'Kampus Hemat USU',
-        'code': 'KAMPUSHEMAT',
-        'discount': 2000,
-        'desc': 'Potongan Rp 2.000 untuk perjalanan area Kampus USU',
-      },
-      {
-        'title': 'Promo GasRide Mahasiswa',
-        'code': 'GASRIDE3K',
-        'discount': 3000,
-        'desc': 'Potongan langsung Rp 3.000 khusus mahasiswa aktif',
-      },
-      {
-        'title': 'Voucher Perpustakaan & Fakultas',
-        'code': 'PERPUSUSU',
-        'discount': 2500,
-        'desc': 'Hemat Rp 2.500 antar jemput gedung fakultas',
-      },
-    ];
+  ) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final int currentBaseFare = _selectedService == 1
+        ? FarePricingService.calculateCarFare(_routeDistanceKm)
+        : FarePricingService.calculateMotorFare(_routeDistanceKm);
+
+    final results = await Future.wait([
+      if (uid != null)
+        VoucherService.fetchUserClaimedVouchers(uid)
+      else
+        Future.value(const <ClaimedVoucherRecord>[]),
+      VoucherService.fetchActiveVouchersOnce(forceRefresh: true),
+    ]);
+    if (!sheetCtx.mounted) return;
+
+    final claimedList = results[0] as List<ClaimedVoucherRecord>;
+    final allActive = results[1] as List<VoucherModel>;
+    final claimedById = {for (final c in claimedList) c.voucherId: c};
+
+    // Voucher yang relevan untuk Antar / Dompet / Semua
+    bool isEligibleCategory(String cat) {
+      final c = cat.toUpperCase();
+      return c == 'ANTAR' || c == 'DOMPET' || c == 'SEMUA' || c.isEmpty;
+    }
+
+    final readyClaimed = claimedList
+        .where((c) => c.isAvailableToUse && isEligibleCategory(c.category))
+        .toList();
+    final unclaimedActive = allActive
+        .where(
+          (v) =>
+              !claimedById.containsKey(v.id) &&
+              isEligibleCategory(v.category),
+        )
+        .toList();
 
     showDialog(
       context: sheetCtx,
-      builder: (dlgCtx) => AlertDialog(
-        backgroundColor: cardBg,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-        title: Text(
-          'Pilih Voucher Promo',
-          style: _body(tp, 17, FontWeight.bold),
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ...vouchers.map((v) {
-                final title = v['title'] as String;
-                final disc = v['discount'] as int;
-                final desc = v['desc'] as String;
-                final isSelected = _selectedVoucherTitle == title;
-
-                return GestureDetector(
-                  onTap: () {
-                    setState(() {
-                      _selectedVoucherTitle = title;
-                      _voucherDiscount = disc;
-                    });
-                    setSheet(() {});
-                    Navigator.pop(dlgCtx);
-                  },
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? kPrimary.withValues(alpha: 0.22)
-                          : (isDark
-                                ? const Color(0xFF232A18)
-                                : const Color(0xFFF8FAFC)),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: isSelected ? kPrimary : borderColor,
-                        width: isSelected ? 1.8 : 1,
-                      ),
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (dCtx, setDlg) => AlertDialog(
+          backgroundColor: cardBg,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+          title: Text(
+            'Pilih Voucher Promo',
+            style: _body(tp, 17, FontWeight.bold),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (readyClaimed.isEmpty && unclaimedActive.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      'Belum ada voucher promo tersedia untuk pesanan ini (atau semua voucher sudah kamu pakai).',
+                      style: _body(ts, 12.5, FontWeight.w500, h: 1.4),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.local_offer_rounded,
-                          color: Color(0xFFE53E3E),
-                          size: 20,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                  ),
+                if (readyClaimed.isNotEmpty) ...[
+                  Text(
+                    'VOUCHER SUDAH DIKLAIM',
+                    style: _body(ts, 10.5, FontWeight.w800, ls: 0.6),
+                  ),
+                  const SizedBox(height: 8),
+                  ...readyClaimed.map((c) {
+                    final vm = c.toVoucherModel();
+                    final disc = VoucherService.calculateDiscount(
+                      vm,
+                      currentBaseFare,
+                    );
+                    final meetsMin = currentBaseFare >= c.minOrder && disc > 0;
+                    final isSelected = _selectedVoucherId == c.voucherId;
+
+                    return GestureDetector(
+                      onTap: !meetsMin
+                          ? null
+                          : () {
+                              setState(() {
+                                _selectedVoucherId = c.voucherId;
+                                _selectedVoucherTitle = c.title;
+                                _voucherDiscount = disc;
+                              });
+                              _saveDraft();
+                              setSheet?.call(() {});
+                              Navigator.pop(dlgCtx);
+                            },
+                      child: Opacity(
+                        opacity: meetsMin ? 1.0 : 0.55,
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? kPrimary.withValues(alpha: 0.22)
+                                : (isDark
+                                      ? const Color(0xFF232A18)
+                                      : const Color(0xFFF8FAFC)),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: isSelected ? kPrimary : borderColor,
+                              width: isSelected ? 1.8 : 1,
+                            ),
+                          ),
+                          child: Row(
                             children: [
-                              Text(
-                                '$title (-Rp ${WalletService.formatRupiah(disc)})',
-                                style: _body(tp, 13, FontWeight.bold),
+                              const Icon(
+                                Icons.local_offer_rounded,
+                                color: Color(0xFF16A34A),
+                                size: 20,
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                desc,
-                                style: _body(ts, 11, FontWeight.normal),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      meetsMin
+                                          ? '${c.title} (-Rp ${WalletService.formatRupiah(disc)})'
+                                          : c.title,
+                                      style: _body(tp, 13, FontWeight.bold),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      meetsMin
+                                          ? 'Kode: ${c.code} · Siap dipakai (1× pakai)'
+                                          : 'Min. transaksi Rp ${WalletService.formatRupiah(c.minOrder)}',
+                                      style: _body(
+                                        meetsMin ? ts : Colors.orange,
+                                        11,
+                                        FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
+                              if (isSelected)
+                                const Icon(
+                                  Icons.check_circle_rounded,
+                                  color: kSecondaryGreen,
+                                  size: 18,
+                                ),
                             ],
                           ),
                         ),
-                        if (isSelected)
-                          const Icon(
-                            Icons.check_circle_rounded,
-                            color: kSecondaryGreen,
-                            size: 18,
-                          ),
-                      ],
-                    ),
+                      ),
+                    );
+                  }),
+                ],
+                if (unclaimedActive.isNotEmpty) ...[
+                  if (readyClaimed.isNotEmpty) const SizedBox(height: 6),
+                  Text(
+                    'BELUM DIKLAIM (KLAIM 1× UNTUK DIPAKAI)',
+                    style: _body(ts, 10.5, FontWeight.w800, ls: 0.6),
                   ),
-                );
-              }),
-            ],
-          ),
-        ),
-        actions: [
-          if (_selectedVoucherTitle != null)
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  _selectedVoucherTitle = null;
-                  _voucherDiscount = 0;
-                });
-                setSheet(() {});
-                Navigator.pop(dlgCtx);
-              },
-              child: const Text(
-                'Lepas Voucher',
-                style: TextStyle(color: Colors.redAccent),
-              ),
+                  const SizedBox(height: 8),
+                  ...unclaimedActive.map((v) {
+                    final disc = VoucherService.calculateDiscount(
+                      v,
+                      currentBaseFare,
+                    );
+                    final meetsMin = currentBaseFare >= v.minOrder && disc > 0;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF232A18)
+                            : const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: borderColor),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.confirmation_number_outlined,
+                            color: Color(0xFFE53E3E),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  v.title,
+                                  style: _body(tp, 12.5, FontWeight.bold),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  meetsMin
+                                      ? 'Hemat Rp ${WalletService.formatRupiah(disc)} · Kode ${v.code}'
+                                      : 'Min. order Rp ${WalletService.formatRupiah(v.minOrder)}',
+                                  style: _body(ts, 11, FontWeight.normal),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              backgroundColor: kPrimary,
+                              foregroundColor: const Color(0xFF0F172A),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              minimumSize: Size.zero,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                            ),
+                            onPressed: uid == null
+                                ? null
+                                : () async {
+                                    final res =
+                                        await VoucherService.claimVoucher(
+                                      uid: uid,
+                                      voucher: v,
+                                    );
+                                    if (!dCtx.mounted || !mounted) return;
+                                    if (res == VoucherClaimResult.claimed) {
+                                      if (meetsMin) {
+                                        setState(() {
+                                          _selectedVoucherId = v.id;
+                                          _selectedVoucherTitle = v.title;
+                                          _voucherDiscount = disc;
+                                        });
+                                        _saveDraft();
+                                        setSheet?.call(() {});
+                                        Navigator.pop(dlgCtx);
+                                      } else {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              'Voucher diklaim! Min. order Rp ${WalletService.formatRupiah(v.minOrder)} untuk memakainya.',
+                                            ),
+                                            behavior: SnackBarBehavior.floating,
+                                          ),
+                                        );
+                                        Navigator.pop(dlgCtx);
+                                      }
+                                    } else {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Voucher ini sudah pernah diklaim sebelumnya.',
+                                          ),
+                                          behavior: SnackBarBehavior.floating,
+                                        ),
+                                      );
+                                      Navigator.pop(dlgCtx);
+                                    }
+                                  },
+                            child: Text(
+                              meetsMin ? 'Klaim & Pakai' : 'Klaim',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ],
             ),
-          TextButton(
-            onPressed: () => Navigator.pop(dlgCtx),
-            child: Text('Tutup', style: TextStyle(color: ts)),
           ),
-        ],
+          actions: [
+            if (_selectedVoucherId != null || _selectedVoucherTitle != null)
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _selectedVoucherId = null;
+                    _selectedVoucherTitle = null;
+                    _voucherDiscount = 0;
+                  });
+                  _saveDraft();
+                  setSheet?.call(() {});
+                  Navigator.pop(dlgCtx);
+                },
+                child: const Text(
+                  'Lepas Voucher',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(dlgCtx),
+              child: Text('Tutup', style: TextStyle(color: ts)),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1767,14 +2146,43 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
                           ),
                         ),
                         const SizedBox(height: 16),
-                        Text(
-                          'LOKASI JEMPUT',
-                          style: _body(
-                            textColorSecondary,
-                            11.5,
-                            FontWeight.w700,
-                            ls: 0.8,
-                          ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'LOKASI JEMPUT',
+                              style: _body(
+                                textColorSecondary,
+                                11.5,
+                                FontWeight.w700,
+                                ls: 0.8,
+                              ),
+                            ),
+                            if (_isManualPickup)
+                              GestureDetector(
+                                onTap: () =>
+                                    _detectDevicePickup(forceResetPickup: true),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.my_location_rounded,
+                                      size: 13,
+                                      color: kSecondaryGreen,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Gunakan Lokasi Saya',
+                                      style: _body(
+                                        kSecondaryGreen,
+                                        11.5,
+                                        FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
                         ),
                         const SizedBox(height: 8),
                         _locationField(
@@ -2064,6 +2472,7 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
                         math.max(1000, baseFare - _voucherDiscount);
                     final String displayFare =
                         FarePricingService.formatRupiah(finalFare);
+                    final bool hasDiscount = finalFare < baseFare;
 
                     return Padding(
                       padding: const EdgeInsets.symmetric(
@@ -2073,27 +2482,42 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Row(
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    displayFare,
+                                    style: _body(
+                                      textColorPrimary,
+                                      18,
+                                      FontWeight.bold,
+                                    ),
+                                  ),
+                                  if (hasDiscount) ...[
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      FarePricingService.formatRupiah(baseFare),
+                                      style: TextStyle(
+                                        color: textColorSecondary,
+                                        fontSize: 13,
+                                        decoration: TextDecoration.lineThrough,
+                                        decorationColor: Colors.redAccent,
+                                        decorationThickness: 2,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
                               Text(
-                                displayFare,
+                                '${FarePricingService.formatRupiah(FarePricingService.effectiveOneKmPrice)}/km',
                                 style: _body(
-                                  textColorPrimary,
-                                  18,
-                                  FontWeight.bold,
+                                  textColorSecondary,
+                                  11,
+                                  FontWeight.w600,
                                 ),
                               ),
-                              if (_voucherDiscount > 0) ...[
-                                const SizedBox(width: 8),
-                                Text(
-                                  FarePricingService.formatRupiah(baseFare),
-                                  style: TextStyle(
-                                    color: textColorSecondary,
-                                    fontSize: 13,
-                                    decoration: TextDecoration.lineThrough,
-                                  ),
-                                ),
-                              ],
                             ],
                           ),
                           Text(
@@ -2110,6 +2534,77 @@ class _FindDriverScreenState extends State<_FindDriverScreen> {
                   },
                 ),
                 const SizedBox(height: 14),
+
+                // ── Baris Pilih Voucher Promo langsung sebelum pemesanan ──
+                GestureDetector(
+                  onTap: () => _openVoucherSheet(
+                    context,
+                    null,
+                    isDark,
+                    textColorPrimary,
+                    textColorSecondary,
+                    cardBg,
+                    borderColor,
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _selectedVoucherTitle != null
+                          ? kSecondaryGreen.withValues(alpha: 0.12)
+                          : (isDark
+                                ? const Color(0xFF232A18)
+                                : const Color(0xFFF8FAFC)),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _selectedVoucherTitle != null
+                            ? kSecondaryGreen.withValues(alpha: 0.5)
+                            : borderColor,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.local_offer_rounded,
+                          size: 18,
+                          color: _selectedVoucherTitle != null
+                              ? kSecondaryGreen
+                              : const Color(0xFFE53E3E),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _selectedVoucherTitle != null
+                                ? '$_selectedVoucherTitle (-Rp ${WalletService.formatRupiah(_voucherDiscount)})'
+                                : 'Pakai Voucher Promo',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _body(
+                              _selectedVoucherTitle != null
+                                  ? kSecondaryGreen
+                                  : textColorPrimary,
+                              12.5,
+                              FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          _selectedVoucherTitle != null ? 'Ganti' : 'Pilih',
+                          style: _body(kSecondaryGreen, 11.5, FontWeight.bold),
+                        ),
+                        const SizedBox(width: 2),
+                        const Icon(
+                          Icons.chevron_right_rounded,
+                          size: 16,
+                          color: kSecondaryGreen,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
 
                 // ── Payment selector row ──
                 GestureDetector(
@@ -2363,8 +2858,10 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
   Timer? _phaseTimer;
   Timer? _otwTimer;
   Timer? _escalateTimer;
+  Timer? _searchTimeoutTimer;
   int _escalateAttempts = 0;
   static const int _maxEscalateAttempts = 3;
+  bool _hasHandledCancel = false;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _orderSub;
   String _driverId = '';
   String _driverName = 'Driver GasKampus';
@@ -2372,8 +2869,19 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
   String _driverPlate = '-';
   String _driverRoleLabel = 'Driver Aktif';
   String _dispatchTierLabel = 'Mendeteksi driver terdekat & aktif...';
+  String _receiptNumber = '';
+  bool _isOneWayOrder = false;
+  int _orderBaseFare = 0;
+  int _liveFareAmount = 0;
+  int _orderPricePerKm = 0;
+  int _orderDiscountPercent = 0;
+  double _orderDistanceKm = 0.0;
+  String get _liveFareLabel => _liveFareAmount > 0
+      ? FarePricingService.formatRupiah(_liveFareAmount)
+      : widget.fareLabel;
   bool _hasHandledFound = false;
   bool _hasHandledComplete = false;
+  DateTime _lastSimSync = DateTime.fromMillisecondsSinceEpoch(0);
 
   bool _isMapReady = false;
   bool _isSimulating = false;
@@ -2387,6 +2895,7 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
   @override
   void initState() {
     super.initState();
+    _liveFareAmount = widget.fareAmount;
     _pickupLatLng =
         widget.initialPickupLatLng ??
         MapRouteService.lastKnownDriverGps?.position ??
@@ -2415,6 +2924,7 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
   void _listenLiveRideOrder() {
     if (widget.orderId.isEmpty || widget.orderId.startsWith('ride_')) return;
     _escalateTimer?.cancel();
+    _searchTimeoutTimer?.cancel();
     _escalateAttempts = 0;
     _escalateTimer = Timer.periodic(const Duration(seconds: 15), (timer) {
       if (!mounted || _phase != _RidePhase.searching) {
@@ -2423,8 +2933,6 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
       }
       _escalateAttempts++;
       if (_escalateAttempts > _maxEscalateAttempts) {
-        // Setelah 3× eskalasi (45 detik), pesanan sudah terbuka otomatis untuk
-        // seluruh driver aktif sehingga polling tidak perlu berjalan terus.
         timer.cancel();
         return;
       }
@@ -2433,6 +2941,20 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
         pickupPos: _pickupLatLng,
       );
     });
+    // Batas waktu pencarian 1 menit: jika belum ada driver yang menerima, otomatis batalkan
+    _searchTimeoutTimer = Timer(
+      const Duration(seconds: RideDispatchService.maxSearchTimeoutSeconds),
+      () async {
+        if (!mounted || _phase != _RidePhase.searching || _hasHandledFound) {
+          return;
+        }
+        await RideDispatchService().cancelRideOrderByPassenger(
+          widget.orderId,
+          reason:
+              'Waktu pencarian habis (> 1 menit), tidak ada driver yang menerima',
+        );
+      },
+    );
     _orderSub = FirebaseFirestore.instance
         .collection('orders')
         .doc(widget.orderId)
@@ -2450,6 +2972,25 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
       final dLat = (data['driverLat'] as num?)?.toDouble();
       final dLng = (data['driverLng'] as num?)?.toDouble();
       final dHeading = (data['driverHeading'] as num?)?.toDouble();
+      final receiptNo = (data['receiptNumber'] ?? '').toString().trim();
+      final matchTier = (data['matchTier'] as num?)?.toInt();
+      // Hanya tampilkan One-Way di sisi user SETELAH driver_kampus benar-benar menerima pesanan
+      final isOneWay = dId.isNotEmpty &&
+          dRole == 'driver_kampus' &&
+          (data['isOneWayPromo'] == true || matchTier == 1);
+      final liveFare = (data['fareAmount'] as num?)?.toInt();
+      final baseFare = (data['baseFareAmount'] as num?)?.toInt() ?? 0;
+      final pricePerKm = (data['pricePerKm'] as num?)?.toInt() ??
+          FarePricingService.effectiveOneKmPrice;
+      final rawDiscountPct = (data['oneWayDiscountPercent'] as num?)?.toInt() ?? 0;
+      final discountPct = isOneWay
+          ? (rawDiscountPct > 0
+              ? rawDiscountPct
+              : FarePricingService.oneWayDiscountPercent)
+          : 0;
+      final orderDist = (data['distanceKm'] as num?)?.toDouble() ?? 0.0;
+      final isLocallySimulating =
+          _isSimulating || (_otwTimer != null && _otwTimer!.isActive);
 
       setState(() {
         if (tierLabel.isNotEmpty) _dispatchTierLabel = tierLabel;
@@ -2457,25 +2998,82 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
         if (dName.isNotEmpty) _driverName = dName;
         if (dVeh.isNotEmpty) _driverVehicle = dVeh;
         if (dPlate.isNotEmpty) _driverPlate = dPlate;
+        if (receiptNo.isNotEmpty) _receiptNumber = receiptNo;
+        _isOneWayOrder = isOneWay;
+        if (liveFare != null && liveFare > 0) _liveFareAmount = liveFare;
+        if (baseFare > 0) _orderBaseFare = baseFare;
+        if (pricePerKm > 0) _orderPricePerKm = pricePerKm;
+        if (discountPct > 0) _orderDiscountPercent = discountPct;
+        if (orderDist > 0) _orderDistanceKm = orderDist;
         if (dRole == 'driver_kampus') {
           _driverRoleLabel = 'Driver Mahasiswa';
         } else if (dRole == 'driver_umum') {
           _driverRoleLabel = 'Driver Umum';
         }
-        if (dLat != null && dLng != null && _phase != _RidePhase.searching) {
-          _driverLatLng = LatLng(dLat, dLng);
+        if (dLat != null &&
+            dLng != null &&
+            _phase != _RidePhase.searching &&
+            !isLocallySimulating) {
+          final remotePos = LatLng(dLat, dLng);
+          _driverLatLng = remotePos;
           if (dHeading != null) _driverHeading = dHeading;
+          final targetPos =
+              (_phase == _RidePhase.onTrip || _phase == _RidePhase.arrived)
+                  ? _dropoffLatLng
+                  : _pickupLatLng;
+          final remKm = math.max(
+            0.0,
+            MapRouteService.distanceInMeters(remotePos, targetPos) / 1000.0,
+          );
+          _distanceKm = remKm;
+          _etaMinutes = remKm <= 0.05
+              ? 0
+              : math.max(1, ((remKm / 24.0) * 60.0).ceil());
         }
       });
 
+      if (dLat != null &&
+          dLng != null &&
+          _phase != _RidePhase.searching &&
+          !isLocallySimulating &&
+          _isMapReady) {
+        try {
+          _mapController.move(
+            LatLng(dLat, dLng),
+            math.max(_mapController.camera.zoom, 15.2),
+          );
+        } catch (_) {}
+      }
+
       if (status == 'cancelled') {
-        widget.onBack();
+        if (!_hasHandledCancel) {
+          _hasHandledCancel = true;
+          _escalateTimer?.cancel();
+          _searchTimeoutTimer?.cancel();
+          final reason = (data['cancelReason'] ??
+                  'Pesanan dibatalkan (tidak ada driver yang tersedia)')
+              .toString()
+              .trim();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                widget.paymentMethod == 'GasPay'
+                    ? '$reason. Dana GasPay dikembalikan.'
+                    : reason,
+              ),
+              backgroundColor: Colors.orange.shade800,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+          widget.onBack();
+        }
         return;
       }
 
       if ((status == 'accepted' || status == 'onPickup') && !_hasHandledFound) {
         _hasHandledFound = true;
         _escalateTimer?.cancel();
+        _searchTimeoutTimer?.cancel();
         final startPos = (dLat != null && dLng != null)
             ? LatLng(dLat, dLng)
             : LatLng(
@@ -2483,7 +3081,11 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
                 _pickupLatLng.longitude - 0.0032,
               );
         _onDriverFound(driverStartPos: startPos);
-      } else if (status == 'arrived' && _phase != _RidePhase.pickupArrived) {
+      } else if (status == 'arrived' &&
+          _phase != _RidePhase.pickupArrived &&
+          _phase != _RidePhase.onTrip &&
+          _phase != _RidePhase.arrived &&
+          !_hasArrived) {
         _otwTimer?.cancel();
         setState(() {
           _phase = _RidePhase.pickupArrived;
@@ -2497,7 +3099,10 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
           icon: Icons.location_on_rounded,
           color: const Color(0xFF64748B),
         );
-      } else if (status == 'onTrip' && _phase != _RidePhase.onTrip) {
+      } else if (status == 'onTrip' &&
+          _phase != _RidePhase.onTrip &&
+          _phase != _RidePhase.arrived &&
+          !_hasArrived) {
         _otwTimer?.cancel();
         _beginTrip();
       } else if (status == 'completed' && !_hasHandledComplete) {
@@ -2609,11 +3214,21 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
       _phase = _RidePhase.found;
     });
     _fitBounds();
+    final int effectiveBaseFare = _orderBaseFare > _liveFareAmount
+        ? _orderBaseFare
+        : _liveFareAmount;
+    final int effectivePct = _orderDiscountPercent > 0
+        ? _orderDiscountPercent
+        : FarePricingService.oneWayDiscountPercent;
     AppNotificationStore.add(
-      title: 'Driver ditemukan',
-      message: '$_driverName ($_driverPlate) sedang OTW ke ${widget.pickupAddress}.',
-      icon: Icons.two_wheeler_rounded,
-      color: const Color(0xFF64748B),
+      title: _isOneWayOrder
+          ? 'Driver One-Way Ditemukan! (Diskon $effectivePct%)'
+          : 'Driver ditemukan',
+      message: _isOneWayOrder
+          ? '$_driverName ($_driverPlate) searah denganmu! Harga asli ${FarePricingService.formatRupiah(effectiveBaseFare)} → potongan One-Way $effectivePct% → $_liveFareLabel.'
+          : '$_driverName ($_driverPlate) sedang OTW ke ${widget.pickupAddress}.',
+      icon: _isOneWayOrder ? Icons.bolt_rounded : Icons.two_wheeler_rounded,
+      color: _isOneWayOrder ? kSecondaryGreen : const Color(0xFF64748B),
     );
     await _showDriverOtwBottomSheet();
     if (!mounted) return;
@@ -2667,17 +3282,40 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
               ),
               const SizedBox(height: 12),
               Text(
-                'Driver Ditemukan!',
+                _isOneWayOrder
+                    ? 'Driver One-Way Ditemukan!'
+                    : 'Driver Ditemukan!',
                 textAlign: TextAlign.center,
                 style: _body(tp, 20, FontWeight.bold),
               ),
               const SizedBox(height: 6),
               Text(
-                'Tunggu sebentar ya, driver lagi OTW ke lokasi penjemputan kamu.',
+                _isOneWayOrder
+                    ? 'Kamu dapat driver mahasiswa searah (One-Way)! Nikmati potongan harga langsung.'
+                    : 'Tunggu sebentar ya, driver lagi OTW ke lokasi penjemputan kamu.',
                 textAlign: TextAlign.center,
                 style: _body(ts, 14, FontWeight.w500, h: 1.4),
               ),
-              const SizedBox(height: 20),
+              if (_isOneWayOrder) ...[
+                const SizedBox(height: 14),
+                OneWayFareBreakdownCard(
+                  baseFare: _orderBaseFare > _liveFareAmount
+                      ? _orderBaseFare
+                      : _liveFareAmount,
+                  finalFare: _liveFareAmount,
+                  pricePerKm: _orderPricePerKm > 0
+                      ? _orderPricePerKm
+                      : FarePricingService.effectiveOneKmPrice,
+                  distanceKm: _orderDistanceKm > 0
+                      ? _orderDistanceKm
+                      : _tripDistanceKm,
+                  discountPercent: _orderDiscountPercent > 0
+                      ? _orderDiscountPercent
+                      : FarePricingService.oneWayDiscountPercent,
+                  badgeSubtitle: 'Driver Searah',
+                ),
+              ],
+              const SizedBox(height: 16),
               Row(
                 children: [
                   Icon(Icons.person_rounded, color: tp, size: 30),
@@ -2699,8 +3337,12 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
                     ),
                   ),
                   Text(
-                    widget.fareLabel,
-                    style: _body(tp, 15, FontWeight.w800),
+                    _liveFareLabel,
+                    style: _body(
+                      _isOneWayOrder ? kSecondaryGreen : tp,
+                      15,
+                      FontWeight.w800,
+                    ),
                   ),
                 ],
               ),
@@ -2709,6 +3351,27 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
         );
       },
     );
+  }
+
+  void _syncSimLocationToOrder(
+    LatLng pos,
+    double heading, {
+    bool force = false,
+  }) {
+    if (widget.orderId.isEmpty || widget.orderId.startsWith('ride_')) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastSimSync).inMilliseconds < 900) return;
+    _lastSimSync = now;
+    FirebaseFirestore.instance
+        .collection('orders')
+        .doc(widget.orderId)
+        .set({
+          'driverLat': pos.latitude,
+          'driverLng': pos.longitude,
+          'driverHeading': heading,
+          'driverLocUpdatedAt': now.toIso8601String(),
+        }, SetOptions(merge: true))
+        .catchError((_) {});
   }
 
   /// Fase 3: driver bergerak menuju titik jemput.
@@ -2726,6 +3389,7 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
           _distanceKm = 0.0;
           _etaMinutes = 0;
         });
+        _syncSimLocationToOrder(_pickupLatLng, _driverHeading, force: true);
         AppNotificationStore.add(
           title: 'Driver sudah tiba',
           message: '$_driverName menunggu di ${widget.pickupAddress}.',
@@ -2746,13 +3410,15 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
           ? 0
           : math.max(1, ((remainingKm / 24.0) * 60.0).ceil());
 
+      final heading = MapRouteService.calculateBearingDegrees(current, next);
       setState(() {
         _otwIndex += step;
         _driverLatLng = next;
-        _driverHeading = MapRouteService.calculateBearingDegrees(current, next);
+        _driverHeading = heading;
         _distanceKm = remainingKm;
         _etaMinutes = remainingEta;
       });
+      _syncSimLocationToOrder(next, heading);
 
       if (_isMapReady) {
         _mapController.move(next, math.max(_mapController.camera.zoom, 15.4));
@@ -2930,10 +3596,11 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
       return;
     }
 
-    if (_simulationPath.length < 2) return;
-    if (_simulationIndex >= _simulationPath.length - 1) {
-      _simulationIndex = 0;
-      _hasArrived = false;
+    if (_hasArrived ||
+        _phase == _RidePhase.arrived ||
+        _simulationPath.length < 2 ||
+        _simulationIndex >= _simulationPath.length - 1) {
+      return;
     }
 
     setState(() => _isSimulating = true);
@@ -2946,9 +3613,11 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
           _isSimulating = false;
           _hasArrived = true;
           _phase = _RidePhase.arrived;
+          _driverLatLng = _dropoffLatLng;
           _distanceKm = 0.0;
           _etaMinutes = 0;
         });
+        _syncSimLocationToOrder(_dropoffLatLng, _driverHeading, force: true);
         _handleArrivalAndShowPopup();
         return;
       }
@@ -2972,6 +3641,7 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
         _distanceKm = remainingKm;
         _etaMinutes = remainingEta;
       });
+      _syncSimLocationToOrder(next, bearing);
 
       if (_isMapReady) {
         final targetZoom = math.max(_mapController.camera.zoom, 15.4);
@@ -3260,6 +3930,16 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
 
   void _openPaymentSuccess() {
     final method = widget.paymentMethod;
+    if (_receiptNumber.isEmpty) {
+      _receiptNumber = generateReceiptNumber();
+      if (widget.orderId.isNotEmpty && !widget.orderId.startsWith('ride_')) {
+        FirebaseFirestore.instance
+            .collection('orders')
+            .doc(widget.orderId)
+            .set({'receiptNumber': _receiptNumber}, SetOptions(merge: true))
+            .catchError((_) {});
+      }
+    }
     AppNotificationStore.add(
       title: 'Pembayaran berhasil',
       message:
@@ -3273,7 +3953,8 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
         builder: (_) => PaymentSuccessScreen(
           receiverName: 'GasKampus ${widget.serviceLabel}',
           receiverSub: '$_driverRoleLabel · $_driverName • $_driverPlate',
-          amountLabel: widget.fareLabel,
+          amountLabel: _liveFareLabel,
+          receiptNumber: _receiptNumber,
           details: [
             MapEntry(
               'Metode',
@@ -3399,6 +4080,7 @@ class _ActiveOrderScreenState extends State<_ActiveOrderScreen>
   void dispose() {
     _orderSub?.cancel();
     _escalateTimer?.cancel();
+    _searchTimeoutTimer?.cancel();
     _simulationTimer?.cancel();
     _phaseTimer?.cancel();
     _otwTimer?.cancel();
@@ -4235,6 +4917,18 @@ class _RiwayatScreenState extends State<_RiwayatScreen> {
                       doc.reference.delete().catchError((_) {});
                       continue;
                     }
+                    // Otomatis batalkan pesanan `searching` yang sudah menggantung > 1 menit
+                    if (item.status == 'searching' &&
+                        DateTime.now().difference(item.createdAt).inSeconds >=
+                            RideDispatchService.maxSearchTimeoutSeconds) {
+                      RideDispatchService()
+                          .cancelRideOrderByPassenger(
+                            doc.id,
+                            reason:
+                                'Waktu pencarian habis (> 1 menit), dibatalkan otomatis',
+                          )
+                          .catchError((_) => false);
+                    }
                     seenIds.add(doc.id);
                     final isDone =
                         item.status == 'completed' ||
@@ -4246,6 +4940,9 @@ class _RiwayatScreenState extends State<_RiwayatScreen> {
                 }
 
                 // 2. Pesanan dari sesi lokal (SessionOrderStore) yang belum ada di snapshot
+                SessionOrderStore.ensureOwner(
+                  FirebaseAuth.instance.currentUser?.uid,
+                );
                 SessionOrderStore.purgeOlderThanOneMonthLocal();
                 for (final loc in SessionOrderStore.orders) {
                   if (seenIds.contains(loc.id)) continue;

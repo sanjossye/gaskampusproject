@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../models/user_model.dart';
+import '../../services/auth_services.dart';
 import '../../services/document_service.dart';
 import '../wallet_screen.dart';
 import '../notifications_screen.dart';
@@ -119,7 +120,7 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
   }
 
   Future<void> _handleLogout() async {
-    await FirebaseAuth.instance.signOut();
+    await AuthService().logout();
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,

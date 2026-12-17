@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import 'auth_services.dart';
+import 'voucher_service.dart';
 
 /// Mengisi data dummy ke Firebase (Auth + Firestore). Hanya untuk development.
 /// Akun demo (password semua: gaskampus123):
@@ -529,10 +530,19 @@ class SeedService {
         password: demoPassword,
       );
       await seedZones();
+      await seedVouchers();
       await _auth.signOut();
-      log.add('Zona seeder: 6 zona (A–F) ditulis ke Firestore');
+      log.add('Zona & Voucher seeder: 6 zona (A–F) & ${VoucherService.defaultVouchers.length} kupon promo ditulis ke Firestore');
     } catch (e) {
-      log.add('Zona seeder gagal: $e');
+      log.add('Zona / Voucher seeder gagal: $e');
+    }
+
+    // ── Seed jadwal One-Way relatif hari ini & jam saat ini untuk presentasi ──
+    try {
+      final relMsg = await seedRelativeDemoSchedule();
+      log.add(relMsg);
+    } catch (e) {
+      log.add('Jadwal One-Way relatif gagal: $e');
     }
 
     return log;
@@ -547,37 +557,72 @@ class SeedService {
     }
   }
 
-  /// Buat 1 jadwal kuliah HARI INI (termasuk Sabtu/Minggu) untuk `driverm` & `driverm2`
-  /// dengan jam mulai = sekarang + 20 menit (durasi 100 menit).
-  /// Memakai doc id tetap `demo_relative` agar menimpa jika dijalankan ulang.
+  /// Tulis kupon/voucher promo default ke Firestore `vouchers/{id}` (override bersih, tidak duplikat).
+  Future<void> seedVouchers() async {
+    final batch = _db.batch();
+    for (final v in VoucherService.defaultVouchers) {
+      batch.set(
+        _db.collection(VoucherService.collectionName).doc(v.id),
+        v.toMap(),
+        SetOptions(merge: true),
+      );
+    }
+    await batch.commit();
+  }
+
+  /// Buat jadwal kuliah HARI INI (mengambil tanggal & jam saat tombol Seed ditekan)
+  /// yang **identik** untuk `driverm` (FMIPA / Zona D) dan `mahasiswa3` (Rafi Alamsyah, FMIPA / Zona D),
+  /// serta `driverm2` (FEB / Zona F).
+  ///
+  /// Jam mulai kelas = **sekarang + 20 menit** (durasi 100 menit, dijaga tetap di hari yang sama),
+  /// dan posisi `driverm` diset **di luar polygon kampus** (Jl. Abdul Hakim: `3.5595, 98.6512`)
+  /// dengan status `isOnline: true` sehingga `mahasiswa3` → `FMIPA USU` langsung cocok **One-Way Tier 1 (Diskon 30%)**.
   Future<String> seedRelativeDemoSchedule({DateTime? nowOverride}) async {
     final now = nowOverride ?? DateTime.now();
-    final startDt = DateTime(now.year, now.month, now.day, now.hour, now.minute)
-        .add(const Duration(minutes: 20));
-    final endDt = startDt.add(const Duration(minutes: 100));
+    // Jadwal mulai +20 menit dari jam seeding (dijaga tetap di hari `now` agar tidak melompat tengah malam)
+    DateTime startDt =
+        DateTime(now.year, now.month, now.day, now.hour, now.minute)
+            .add(const Duration(minutes: 20));
+    if (startDt.day != now.day) {
+      startDt = DateTime(now.year, now.month, now.day, 23, 50);
+    }
+    DateTime endDt = startDt.add(const Duration(minutes: 100));
+    if (endDt.day != now.day) {
+      endDt = DateTime(now.year, now.month, now.day, 23, 59);
+    }
 
     String fmtHm(DateTime dt) =>
         '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 
     final startTime = fmtHm(startDt);
     final endTime = fmtHm(endDt);
-    final dayOfWeek = startDt.weekday; // 1=Senin .. 7=Minggu
+    final dayOfWeek = now.weekday; // 1=Senin .. 7=Minggu (selalu hari ini)
     final isoNow = now.toIso8601String();
 
     final targets = [
       {
         'username': 'driverm',
         'email': 'driverm.demo@gaskampus-dev.com',
-        'courseName': 'Kelas Demo Searah (FMIPA)',
+        'courseName': 'Kelas Demo One-Way (FMIPA)',
         'room': 'R.101',
         'building': 'Gedung FMIPA',
+        'isDriver': 'true',
+      },
+      {
+        'username': 'mahasiswa3',
+        'email': 'mahasiswa3.demo@gaskampus-dev.com',
+        'courseName': 'Kelas Demo One-Way (FMIPA)',
+        'room': 'R.101',
+        'building': 'Gedung FMIPA',
+        'isDriver': 'false',
       },
       {
         'username': 'driverm2',
         'email': 'driverm2.demo@gaskampus-dev.com',
-        'courseName': 'Kelas Demo Searah (FEB)',
+        'courseName': 'Kelas Demo One-Way (FEB)',
         'room': 'R.101',
         'building': 'Gedung FEB',
+        'isDriver': 'true',
       },
     ];
 
@@ -587,12 +632,18 @@ class SeedService {
         password: demoPassword,
       );
       final uid = cred.user!.uid;
-      await _db
-          .collection('users')
-          .doc(uid)
-          .collection('schedules')
-          .doc('demo_relative')
-          .set({
+      final schedCol = _db.collection('users').doc(uid).collection('schedules');
+
+      // Bersihkan jadwal demo/manual hari ini yang sudah kedaluwarsa agar driverm & mahasiswa3 100% sinkron
+      final existingToday =
+          await schedCol.where('dayOfWeek', isEqualTo: dayOfWeek).get();
+      for (final d in existingToday.docs) {
+        if (!d.id.startsWith('seed_')) {
+          await d.reference.delete();
+        }
+      }
+
+      await schedCol.doc('demo_relative').set({
         'userId': uid,
         'courseName': t['courseName'],
         'courseType': 'regular',
@@ -603,9 +654,26 @@ class SeedService {
         'endTime': endTime,
         'createdAt': isoNow,
       });
+
+      // Pastikan driver online & berada di LUAR polygon kampus (Jl. Abdul Hakim, searah ke Zona D FMIPA)
+      if (t['isDriver'] == 'true') {
+        await _db.collection('users').doc(uid).set({
+          'isOnline': true,
+          'lastSeenAt': isoNow,
+          'lastLat': 3.5595,
+          'lastLng': 98.6512,
+          'hasSchedule': true,
+          'updatedAt': isoNow,
+        }, SetOptions(merge: true));
+      } else {
+        await _db.collection('users').doc(uid).set({
+          'hasSchedule': true,
+          'updatedAt': isoNow,
+        }, SetOptions(merge: true));
+      }
       await _auth.signOut();
     }
 
-    return 'Jadwal demo hari ini (hari ke-$dayOfWeek) diset: $startTime - $endTime untuk driverm & driverm2.';
+    return 'Jadwal One-Way hari ini (hari ke-$dayOfWeek) diset SAMA: $startTime-$endTime untuk driverm & mahasiswa3 (FMIPA Zona D).';
   }
 }

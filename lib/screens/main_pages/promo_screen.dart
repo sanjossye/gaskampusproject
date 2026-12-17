@@ -1,6 +1,8 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../../models/voucher_model.dart';
 import '../../services/voucher_service.dart';
+import '../../services/wallet_service.dart';
 
 // ── Palette (Disamakan dengan home_screen) ──────────────────────────────────
 const Color kPrimary       = Color(0xFFC0F637);
@@ -27,11 +29,59 @@ class _PromoScreenState extends State<PromoScreen> {
   int _selectedTab = 0; // 0: Voucher Saya, 1: Promo Menarik, 2: Riwayat
   String _promoFilter = 'Semua';
   late Future<List<VoucherModel>> _vouchersFuture;
+  Stream<List<ClaimedVoucherRecord>>? _claimedStream;
+  final Set<String> _claimingIds = {};
 
   @override
   void initState() {
     super.initState();
     _vouchersFuture = VoucherService.fetchActiveVouchersOnce();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _claimedStream =
+          VoucherService.streamUserClaimedVouchers(uid).asBroadcastStream();
+    }
+  }
+
+  Future<void> _handleClaimVoucher(VoucherModel voucher) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || _claimingIds.contains(voucher.id)) return;
+    setState(() => _claimingIds.add(voucher.id));
+    try {
+      final res = await VoucherService.claimVoucher(uid: uid, voucher: voucher);
+      if (!mounted) return;
+      final (String msg, Color bg) = switch (res) {
+        VoucherClaimResult.claimed => (
+          'Voucher "${voucher.title}" berhasil diklaim! Siap dipakai saat pesan.',
+          const Color(0xFF16A34A),
+        ),
+        VoucherClaimResult.alreadyClaimed => (
+          'Voucher ini sudah pernah kamu klaim sebelumnya (maks. 1× per akun).',
+          Colors.orange.shade800,
+        ),
+        VoucherClaimResult.quotaExhausted => (
+          'Maaf, kuota voucher ini sudah habis.',
+          Colors.redAccent,
+        ),
+        VoucherClaimResult.failed => (
+          'Gagal mengklaim voucher. Coba lagi.',
+          Colors.redAccent,
+        ),
+      };
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: bg,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          content: Text(
+            msg,
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _claimingIds.remove(voucher.id));
+    }
   }
 
   Future<void> _refreshVouchers() async {
@@ -74,10 +124,10 @@ class _PromoScreenState extends State<PromoScreen> {
           SliverToBoxAdapter(child: _buildPromoFilterPills(tp, ts, card, border)),
           SliverToBoxAdapter(child: _buildPromoMenarikContent(tp, ts, card, border, isDark)),
         ] else ...[
-          // TAB 2: RIWAYAT PENGGUNAAN & KEDALUWARSA
-          SliverToBoxAdapter(child: _buildSavingsSummaryCard(card, border, isDark)),
-          SliverToBoxAdapter(child: _buildSectionHead('Riwayat Pemakaian', '5 Catatan', tp)),
-          SliverToBoxAdapter(child: _buildRiwayatList(tp, ts, card, border, isDark)),
+          // TAB 2: RIWAYAT PENGGUNAAN REAL PER USER
+          SliverToBoxAdapter(
+            child: _buildRealHistoryTab(tp, ts, card, border, isDark),
+          ),
         ],
 
         const SliverToBoxAdapter(child: SizedBox(height: 36)),
@@ -291,60 +341,87 @@ class _PromoScreenState extends State<PromoScreen> {
   }
 
   Widget _buildVouchersSection(Color tp, Color ts, Color card, Color border) {
-    return FutureBuilder<List<VoucherModel>>(
-      future: _vouchersFuture,
-      builder: (context, snapshot) {
-        final vouchers = snapshot.data ?? [];
-        final countText = '${vouchers.length} Siap Pakai';
+    return StreamBuilder<List<ClaimedVoucherRecord>>(
+      stream: _claimedStream,
+      builder: (context, claimedSnap) {
+        final claimedList = claimedSnap.data ?? const <ClaimedVoucherRecord>[];
+        final claimedMap = {for (final c in claimedList) c.voucherId: c};
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildSectionHead('Voucher Tersedia', countText, tp),
-            if (vouchers.isEmpty)
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                child: Center(
-                  child: Text(
-                    'Belum ada voucher aktif saat ini',
-                    style: _body(ts, 13, FontWeight.w500),
+        return FutureBuilder<List<VoucherModel>>(
+          future: _vouchersFuture,
+          builder: (context, snapshot) {
+            final vouchers = snapshot.data ?? [];
+            final readyCount =
+                claimedList.where((c) => c.isAvailableToUse).length;
+            final countText = readyCount > 0
+                ? '$readyCount Diklaim · ${vouchers.length} Promo'
+                : '${vouchers.length} Promo';
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildSectionHead('Voucher Tersedia', countText, tp),
+                if (vouchers.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 16,
+                    ),
+                    child: Center(
+                      child: Text(
+                        'Belum ada voucher aktif saat ini',
+                        style: _body(ts, 13, FontWeight.w500),
+                      ),
+                    ),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Column(
+                      children: vouchers.map((v) {
+                        return _buildVoucherCard(
+                          v,
+                          claimedMap[v.id],
+                          tp,
+                          ts,
+                          card,
+                          border,
+                        );
+                      }).toList(),
+                    ),
                   ),
-                ),
-              )
-            else
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Column(
-                  children: vouchers.map((v) {
-                    final item = {
-                      'title': v.title,
-                      'desc': v.description.isNotEmpty
-                          ? v.description
-                          : 'Potongan ${v.discountType == 'percent' ? '${v.discountValue}%' : 'Rp ${v.discountValue}'} min. order Rp ${v.minOrder}',
-                      'date': v.validUntilText,
-                      'code': v.code,
-                      'icon': _getVoucherCategoryIcon(v.category),
-                      'badge': v.category,
-                    };
-                    return _buildVoucherCard(item, tp, ts, card, border);
-                  }).toList(),
-                ),
-              ),
-          ],
+              ],
+            );
+          },
         );
       },
     );
   }
 
   Widget _buildVoucherCard(
-      Map<String, dynamic> v, Color tp, Color ts, Color card, Color border) {
+    VoucherModel v,
+    ClaimedVoucherRecord? claim,
+    Color tp,
+    Color ts,
+    Color card,
+    Color border,
+  ) {
+    final isClaimed = claim != null && claim.isAvailableToUse;
+    final isUsed = claim != null && claim.isUsed;
+    final isBusy = _claimingIds.contains(v.id);
+    final desc = v.description.isNotEmpty
+        ? v.description
+        : 'Potongan ${v.discountType == 'percent' ? '${v.discountValue}%' : 'Rp ${WalletService.formatRupiah(v.discountValue)}'} min. order Rp ${WalletService.formatRupiah(v.minOrder)}';
+
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: card,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: border),
+        border: Border.all(
+          color: isClaimed ? const Color(0xFF16A34A) : border,
+          width: isClaimed ? 1.4 : 1,
+        ),
       ),
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -354,10 +431,16 @@ class _PromoScreenState extends State<PromoScreen> {
               width: 50,
               height: 50,
               decoration: BoxDecoration(
-                color: kPrimary.withValues(alpha: 0.2),
+                color: isUsed
+                    ? Colors.grey.withValues(alpha: 0.16)
+                    : kPrimary.withValues(alpha: 0.2),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: Icon(v['icon'] as IconData, color: kPrimaryDeep, size: 26),
+              child: Icon(
+                _getVoucherCategoryIcon(v.category),
+                color: isUsed ? Colors.grey : kPrimaryDeep,
+                size: 26,
+              ),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -367,73 +450,118 @@ class _PromoScreenState extends State<PromoScreen> {
                   Row(
                     children: [
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
                         decoration: BoxDecoration(
                           color: kPrimary.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
-                          v['badge'] as String,
+                          v.category,
                           style: _body(kPrimaryDeep, 9, FontWeight.bold),
                         ),
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        'Kode: ${v['code']}',
+                        'Kode: ${v.code}',
                         style: _body(ts, 10, FontWeight.w600),
                       ),
                     ],
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    v['title'] as String,
-                    style: _body(tp, 13, FontWeight.bold),
+                    v.title,
+                    style: _body(isUsed ? ts : tp, 13, FontWeight.bold),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    v['desc'] as String,
+                    desc,
                     style: _body(ts, 11, FontWeight.w400),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    v['date'] as String,
-                    style: _body(ts.withValues(alpha: 0.7), 10, FontWeight.w500),
+                    isClaimed
+                        ? 'Sudah diklaim · Gunakan di halaman Pesan Antar'
+                        : (isUsed ? 'Sudah digunakan (1× per akun)' : v.validUntilText),
+                    style: _body(
+                      isClaimed
+                          ? const Color(0xFF16A34A)
+                          : ts.withValues(alpha: 0.7),
+                      10,
+                      isClaimed ? FontWeight.w700 : FontWeight.w500,
+                    ),
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 8),
-            InkWell(
-              onTap: () {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    backgroundColor: const Color(0xFF1D2210),
-                    behavior: SnackBarBehavior.floating,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      side: const BorderSide(color: kPrimary),
-                    ),
-                    content: Text(
-                      'Voucher "${v['title']}" berhasil dipasang!',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                );
-              },
-              borderRadius: BorderRadius.circular(99),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            if (isUsed)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
-                  color: kPrimary,
+                  color: Colors.grey.withValues(alpha: 0.18),
                   borderRadius: BorderRadius.circular(99),
                 ),
-                child: Text('Pakai', style: _body(kTextOnPrimary, 11, FontWeight.bold)),
+                child: Text(
+                  'Terpakai',
+                  style: _body(ts, 11, FontWeight.bold),
+                ),
+              )
+            else if (isClaimed)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF16A34A).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(
+                    color: const Color(0xFF16A34A).withValues(alpha: 0.5),
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.check_circle_rounded,
+                      size: 13,
+                      color: Color(0xFF16A34A),
+                    ),
+                    SizedBox(width: 4),
+                    Text(
+                      'Diklaim',
+                      style: TextStyle(
+                        color: Color(0xFF16A34A),
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              InkWell(
+                onTap: isBusy ? null : () => _handleClaimVoucher(v),
+                borderRadius: BorderRadius.circular(99),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: kPrimary,
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Text(
+                    isBusy ? '...' : 'Klaim',
+                    style: _body(kTextOnPrimary, 11, FontWeight.bold),
+                  ),
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -687,6 +815,202 @@ class _PromoScreenState extends State<PromoScreen> {
   // ───────────────────────────────────────────────────────────────────────────
   // TAB 2: Riwayat (Isi Lengkap Riwayat Promo & Penghematan Mahasiswa)
   // ─────────────────────────────────────────────────────────────────────────
+  Widget _buildRealHistoryTab(
+    Color tp,
+    Color ts,
+    Color card,
+    Color border,
+    bool isDark,
+  ) {
+    return StreamBuilder<List<ClaimedVoucherRecord>>(
+      stream: _claimedStream,
+      builder: (context, snapshot) {
+        final usedList = (snapshot.data ?? const <ClaimedVoucherRecord>[])
+            .where((c) => c.isUsed)
+            .toList();
+        final totalSaved = usedList.fold<int>(0, (s, c) => s + c.savedAmount);
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              margin: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: card,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: border),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: isDark
+                      ? [const Color(0xFF1C2712), const Color(0xFF141C0A)]
+                      : [const Color(0xFFF2F8E8), const Color(0xFFFFFFFF)],
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Total Penghematan Promo',
+                        style: _body(kPrimaryDeep, 12, FontWeight.bold),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: kPrimary.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '${usedList.length} Terpakai',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: kPrimaryDeep,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Rp ${WalletService.formatRupiah(totalSaved)}',
+                    style: TextStyle(
+                      color: tp,
+                      fontSize: 28,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    usedList.isEmpty
+                        ? 'Klaim voucher di tab Voucher Saya lalu pakai saat memesan.'
+                        : 'Total hemat dari ${usedList.length} voucher yang sudah kamu gunakan.',
+                    style: TextStyle(fontSize: 12, color: ts),
+                  ),
+                ],
+              ),
+            ),
+            _buildSectionHead(
+              'Riwayat Pemakaian',
+              '${usedList.length} Catatan',
+              tp,
+            ),
+            if (usedList.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+                child: Center(
+                  child: Text(
+                    'Belum ada voucher yang terpakai.',
+                    style: _body(ts, 13, FontWeight.w500),
+                  ),
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Column(
+                  children: usedList.map((h) {
+                    final dt = h.usedAt ?? h.claimedAt;
+                    final dateStr =
+                        '${dt.day.toString().padLeft(2, '0')}/${dt.month.toString().padLeft(2, '0')}/${dt.year} • ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')} WIB';
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: card,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 16,
+                                    color: Color(0xFF2ED573),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '${h.category} · ${h.code}',
+                                    style: _body(ts, 11, FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF2ED573)
+                                      .withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  'Terpakai',
+                                  style: TextStyle(
+                                    color: Color(0xFF2ED573),
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  h.title,
+                                  style: _body(tp, 13, FontWeight.bold),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '-Rp ${WalletService.formatRupiah(h.savedAmount)}',
+                                style: const TextStyle(
+                                  color: kPrimaryDeep,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            dateStr,
+                            style: _body(ts.withValues(alpha: 0.7), 10, FontWeight.w500),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  // Legacy unused helpers removed to keep PromoScreen 100% real-time per user.
+  // ignore: unused_element
   Widget _buildSavingsSummaryCard(Color card, Color border, bool isDark) {
     return Container(
       margin: const EdgeInsets.fromLTRB(20, 18, 20, 8),
@@ -740,6 +1064,7 @@ class _PromoScreenState extends State<PromoScreen> {
     );
   }
 
+  // ignore: unused_element
   Widget _buildRiwayatList(
       Color tp, Color ts, Color card, Color border, bool isDark) {
     final historyList = [

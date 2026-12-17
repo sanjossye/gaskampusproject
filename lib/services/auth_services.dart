@@ -2,6 +2,10 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../models/user_model.dart';
+import '../screens/main_pages/jadwal_kuliah_screen.dart';
+import '../screens/main_pages/service_order_screen.dart';
+import 'form_draft_store.dart';
+import 'ride_dispatch_service.dart';
 
 /// Service autentikasi: Firebase Auth (email + password) + profil di Firestore `users/{uid}`.
 /// Password TIDAK pernah disimpan di Firestore — hanya di Firebase Auth.
@@ -310,10 +314,21 @@ class AuthService {
       await _auth.signOut();
       throw Exception('Akun kamu sedang dinonaktifkan admin.');
     }
+    // Bersihkan cache sesi lokal milik akun sebelumnya agar jadwal & riwayat tidak tercampur
+    StudentScheduleStore.ensureOwner(user.uid);
+    SessionOrderStore.ensureOwner(user.uid);
+    FormDraftStore.ensureOwner(user.uid);
     return user;
   }
 
-  Future<void> logout() => _auth.signOut();
+  Future<void> logout() async {
+    StudentScheduleStore.clear();
+    SessionOrderStore.clearAll();
+    AppNotificationStore.clearAll();
+    FormDraftStore.clearAll();
+    RideDispatchService.clearPresenceThrottle();
+    await _auth.signOut();
+  }
 
   // ─── Error Handling ────────────────────────────────────────────────────────
 
