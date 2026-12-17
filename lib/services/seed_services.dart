@@ -1,7 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
+import '../firebase_options.dart';
 import 'auth_services.dart';
+import 'voucher_service.dart';
 
 /// Mengisi data dummy ke Firebase (Auth + Firestore). Hanya untuk development.
 /// Akun demo (password semua: gaskampus123):
@@ -10,6 +13,7 @@ import 'auth_services.dart';
 ///   mahasiswa3 -> username "mahasiswa3", NIM "140610240011", HP "081200000011"
 ///   driverm    -> username "driverm",    NIM "140810230002", HP "081200000002"
 ///   driverm2   -> username "driverm2",   NIM "140810230012", HP "081200000012"
+///   driverm3   -> username "driverm3",   NIM "241402099",    HP "081200000019" (1 zona dengan NIM 241402011)
 ///   driveru    -> username "driveru",    tanpa NIM,          HP "081200000003"
 ///   driveru2   -> username "driveru2",   tanpa NIM,          HP "081200000013"
 ///   merchant   -> username "merchant",   Warung Geprek Bunda USU
@@ -20,6 +24,11 @@ class SeedService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   static const String demoPassword = 'gaskampus123';
+  static const String targetStudentNim = '241402011';
+  static const String companionDriverUsername = 'driverm3';
+  static const String companionDriverEmail = 'driverm3.demo@gaskampus-dev.com';
+  static bool _startupSeedCompleted = false;
+  static Future<void>? _startupSeedInFlight;
 
   static final List<Map<String, dynamic>> _demoUsers = [
     // ── Mahasiswa ────────────────────────────────────────────────────────────
@@ -117,6 +126,34 @@ class SeedService {
           {'courseName': 'Akuntansi Dasar', 'room': 'R.205', 'building': 'Gedung FEB', 'dayOfWeek': day, 'startTime': '10:00', 'endTime': '11:40'},
           {'courseName': 'Manajemen Keuangan', 'room': 'R.301', 'building': 'Gedung FEB', 'dayOfWeek': day, 'startTime': '13:00', 'endTime': '14:40'},
           {'courseName': 'Ekonomi Makro', 'room': 'R.104', 'building': 'Gedung FEB', 'dayOfWeek': day, 'startTime': '15:30', 'endTime': '17:10'},
+        ],
+      ],
+    },
+    {
+      'username': 'driverm3',
+      'email': 'driverm3.demo@gaskampus-dev.com',
+      'name': 'Dimas Pratama',
+      'role': 'driver_kampus',
+      'nim': '241402099',
+      'phone': '081200000019',
+      'facultas': 'FASILKOMTI',
+      'isVerified': true,
+      'rating': 4.9,
+      'totalTrips': 84,
+      'walletBalance': 185000,
+      'walletCoins': 600,
+      'driverProfile': {
+        'vehicleType': 'motor',
+        'vehiclePlate': 'BK 2414 TI',
+        'vehicleBrand': 'Honda Beat Deluxe',
+        'isOnline': true,
+      },
+      'schedules': [
+        // Senin–Jumat (1..5) di Zona A (Fasilkom-TI — 1 zona dengan NIM 241402011 / San Jossye)
+        for (int day = 1; day <= 5; day++) ...[
+          {'courseName': 'Pemrograman Mobile', 'room': 'Lab TI 1', 'building': 'Gedung Fasilkom-TI USU', 'dayOfWeek': day, 'startTime': '08:00', 'endTime': '09:40'},
+          {'courseName': 'Basis Data Lanjut', 'room': 'R.202', 'building': 'Gedung Fasilkom-TI USU', 'dayOfWeek': day, 'startTime': '10:00', 'endTime': '11:40'},
+          {'courseName': 'Jaringan Komputer', 'room': 'R.305', 'building': 'Gedung Fasilkom-TI USU', 'dayOfWeek': day, 'startTime': '13:00', 'endTime': '14:40'},
         ],
       ],
     },
@@ -334,6 +371,7 @@ class SeedService {
         'facultas': u['facultas'],
         'jurusan': u['jurusan'],
         'isVerified': u['isVerified'] ?? false,
+        'verificationStatus': (u['isVerified'] == true) ? 'approved' : 'pending',
         'isActive': true,
         'isOnline': isOnline,
         'vehiclePlate': dp?['vehiclePlate'],
@@ -529,10 +567,19 @@ class SeedService {
         password: demoPassword,
       );
       await seedZones();
+      await seedVouchers();
       await _auth.signOut();
-      log.add('Zona seeder: 6 zona (A–F) ditulis ke Firestore');
+      log.add('Zona & Voucher seeder: 6 zona (A–F) & ${VoucherService.defaultVouchers.length} kupon promo ditulis ke Firestore');
     } catch (e) {
-      log.add('Zona seeder gagal: $e');
+      log.add('Zona / Voucher seeder gagal: $e');
+    }
+
+    // ── Seed jadwal One-Way relatif hari ini & jam saat ini untuk presentasi ──
+    try {
+      final relMsg = await seedRelativeDemoSchedule();
+      log.add(relMsg);
+    } catch (e) {
+      log.add('Jadwal One-Way relatif gagal: $e');
     }
 
     return log;
@@ -547,37 +594,442 @@ class SeedService {
     }
   }
 
-  /// Buat 1 jadwal kuliah HARI INI (termasuk Sabtu/Minggu) untuk `driverm` & `driverm2`
-  /// dengan jam mulai = sekarang + 20 menit (durasi 100 menit).
-  /// Memakai doc id tetap `demo_relative` agar menimpa jika dijalankan ulang.
-  Future<String> seedRelativeDemoSchedule({DateTime? nowOverride}) async {
+  /// Tulis kupon/voucher promo default ke Firestore `vouchers/{id}` (override bersih, tidak duplikat).
+  /// Memastikan voucher **Diskon Mahasiswa Baru 50% (`MABAGAS` / `default_1`)** selalu aktif
+  /// sebagai voucher default agar langsung bisa disimulasikan.
+  Future<void> seedVouchers({bool preserveExistingUsage = false}) async {
+    final batch = _db.batch();
+    for (final v in VoucherService.defaultVouchers) {
+      final ref = _db.collection(VoucherService.collectionName).doc(v.id);
+      if (preserveExistingUsage) {
+        final existing = await ref.get();
+        if (existing.exists) {
+          if (v.id == 'default_1') {
+            batch.set(
+              ref,
+              {
+                'code': v.code,
+                'title': v.title,
+                'description': v.description,
+                'category': v.category,
+                'discountType': v.discountType,
+                'discountValue': v.discountValue,
+                'maxDiscount': v.maxDiscount,
+                'minOrder': v.minOrder,
+                'validUntilText': v.validUntilText,
+                'isActive': true,
+                'quota': v.quota,
+              },
+              SetOptions(merge: true),
+            );
+          }
+          continue;
+        }
+      }
+      batch.set(ref, v.toMap(), SetOptions(merge: true));
+    }
+    await batch.commit();
+    VoucherService.invalidateCache();
+  }
+
+  static String _buildingForZone(String zoneId) {
+    switch (zoneId.toUpperCase()) {
+      case 'A':
+        return 'Gedung Fasilkom-TI USU';
+      case 'B':
+        return 'Gedung Fakultas Teknik USU';
+      case 'C':
+        return 'Gedung Politeknik Negeri Medan';
+      case 'D':
+        return 'Gedung FMIPA USU';
+      case 'E':
+        return 'Gedung Fakultas Pertanian USU';
+      case 'F':
+        return 'Gedung FEB USU';
+      default:
+        return 'Gedung Fasilkom-TI USU';
+    }
+  }
+
+  Future<String?> _findUidByNim(String nim) async {
+    final normalized = AuthService.normalizeIdentifier(nim);
+    try {
+      final idx = await _db.collection('login_index').doc(normalized).get();
+      final uid = (idx.data()?['uid'] ?? '').toString().trim();
+      if (uid.isNotEmpty) return uid;
+    } catch (_) {}
+    try {
+      final q = await _db
+          .collection('users')
+          .where('nim', isEqualTo: normalized)
+          .limit(1)
+          .get();
+      if (q.docs.isNotEmpty) return q.docs.first.id;
+    } catch (_) {}
+    return null;
+  }
+
+  Future<String?> _findUidByUsername(String username) async {
+    final normalized = AuthService.normalizeIdentifier(username);
+    try {
+      final idx = await _db.collection('login_index').doc(normalized).get();
+      final uid = (idx.data()?['uid'] ?? '').toString().trim();
+      if (uid.isNotEmpty) return uid;
+    } catch (_) {}
+    try {
+      final q = await _db
+          .collection('users')
+          .where('username', isEqualTo: normalized)
+          .limit(1)
+          .get();
+      if (q.docs.isNotEmpty) return q.docs.first.id;
+    } catch (_) {}
+    return null;
+  }
+
+  /// Buat/pastikan akun Driver Mahasiswa `driverm3` (1 zona dengan NIM `241402011`)
+  /// tersedia di Firebase Auth + Firestore **tanpa** mengganggu sesi user yang sedang login.
+  Future<String?> _ensureCompanionDriverAccountWithoutSignOut({
+    required String facultas,
+    String? jurusan,
+  }) async {
+    final existingUid = await _findUidByUsername(companionDriverUsername);
+    if (existingUid != null) return existingUid;
+
+    FirebaseApp? auxApp;
+    try {
+      auxApp = await Firebase.initializeApp(
+        name: 'seeder_companion_${DateTime.now().millisecondsSinceEpoch}',
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
+      final auxAuth = FirebaseAuth.instanceFor(app: auxApp);
+      final auxDb = FirebaseFirestore.instanceFor(app: auxApp);
+
+      String uid;
+      try {
+        final cred = await auxAuth.createUserWithEmailAndPassword(
+          email: companionDriverEmail,
+          password: demoPassword,
+        );
+        uid = cred.user!.uid;
+      } on FirebaseAuthException catch (e) {
+        if (e.code != 'email-already-in-use') rethrow;
+        final cred = await auxAuth.signInWithEmailAndPassword(
+          email: companionDriverEmail,
+          password: demoPassword,
+        );
+        uid = cred.user!.uid;
+      }
+
+      final now = DateTime.now().toIso8601String();
+      const normUser = companionDriverUsername;
+      final normNim = AuthService.normalizeIdentifier('241402099');
+      final normPhone = AuthService.normalizeIdentifier('081200000019');
+
+      final batch = auxDb.batch();
+      batch.set(
+        auxDb.collection('users').doc(uid),
+        {
+          'name': 'Dimas Pratama',
+          'email': companionDriverEmail,
+          'username': normUser,
+          'nim': normNim,
+          'phone': normPhone,
+          'photoUrl': null,
+          'role': 'driver_kampus',
+          'facultas': facultas,
+          'jurusan': jurusan,
+          'isVerified': true,
+          'verificationStatus': 'approved',
+          'isActive': true,
+          'isOnline': true,
+          'vehiclePlate': 'BK 2414 TI',
+          'vehicleBrand': 'Honda Beat Deluxe',
+          'rating': 4.9,
+          'totalTrips': 84,
+          'createdAt': now,
+          'updatedAt': now,
+        },
+        SetOptions(merge: true),
+      );
+      batch.set(auxDb.collection('login_index').doc(normUser), {
+        'email': companionDriverEmail,
+        'uid': uid,
+        'type': 'username',
+      });
+      batch.set(auxDb.collection('login_index').doc(normNim), {
+        'email': companionDriverEmail,
+        'uid': uid,
+        'type': 'nim',
+      });
+      batch.set(auxDb.collection('login_index').doc(normPhone), {
+        'email': companionDriverEmail,
+        'uid': uid,
+        'type': 'phone',
+      });
+      await batch.commit();
+
+      await auxDb
+          .collection('users')
+          .doc(uid)
+          .collection('driver_profile')
+          .doc(uid)
+          .set({
+        'vehicleType': 'motor',
+        'vehiclePlate': 'BK 2414 TI',
+        'vehicleBrand': 'Honda Beat Deluxe',
+        'isOnline': true,
+        'status': 'available',
+        'memberSince': now,
+      }, SetOptions(merge: true));
+
+      await auxDb.collection('wallets').doc(uid).set({
+        'userId': uid,
+        'balance': 185000,
+        'coins': 600,
+        'updatedAt': now,
+      }, SetOptions(merge: true));
+
+      await auxAuth.signOut();
+      return uid;
+    } catch (_) {
+      return null;
+    } finally {
+      if (auxApp != null) {
+        try {
+          await auxApp.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Seeding otomatis satu kali setiap aplikasi pertama kali berjalan:
+  /// 1. Memastikan 6 zona kampus USU & voucher default (**Diskon Mahasiswa Baru 50% / `MABAGAS`**) siap pakai.
+  /// 2. Memperbarui jadwal kuliah hari ini (mencatat jam saat ini + 20 menit, gap aman > 3 menit)
+  ///    untuk mahasiswa NIM `241402011` (San Jossye) **dan** Driver Mahasiswa 1 zona (`driverm3`)
+  ///    dengan fakultas/zona otomatis disamakan agar simulasi One-Way langsung berjalan.
+  /// 3. Tidak pernah mengeluarkan sesi user yang sudah login otomatis.
+  Future<void> ensureStartupDemoSeed() {
+    if (_startupSeedCompleted) return Future.value();
+    _startupSeedInFlight ??= _runStartupDemoSeed().whenComplete(() {
+      _startupSeedCompleted = true;
+      _startupSeedInFlight = null;
+    });
+    return _startupSeedInFlight!;
+  }
+
+  Future<void> _runStartupDemoSeed() async {
+    try {
+      final currentUser = _auth.currentUser;
+      if (currentUser == null) {
+        // Pastikan driver 1 zona (driverm3) tersedia (cepat, 1 akun saja, tidak timeout)
+        await _ensureCompanionDriverAccountWithoutSignOut(
+          facultas: 'FASILKOMTI',
+        );
+        // Login sebentar dengan driverm3 untuk menulis zona, voucher Mahasiswa Baru 50%,
+        // dan jadwal kuliah hari ini (NIM 241402011 + driverm3)
+        await _auth.signInWithEmailAndPassword(
+          email: companionDriverEmail,
+          password: demoPassword,
+        );
+        try {
+          await _syncZonesVouchersAndOneWayForSignedInSession();
+        } finally {
+          await _auth.signOut();
+        }
+      } else {
+        // User sudah auto-login -> jalankan sinkronisasi tanpa memutus sesi aktif
+        await _syncZonesVouchersAndOneWayForSignedInSession();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _syncZonesVouchersAndOneWayForSignedInSession() async {
+    // 1. Pastikan voucher Mahasiswa Baru 50% (`MABA50` / `default_maba_50`) & kupon default tersedia
+    //    serta reset status klaim demo `default_maba_50` milik NIM 241402011 saat seeder startup jalan
+    //    agar setiap cold-start demo bisa langsung membuktikan alur 1× klaim & 1× pakai dari awal.
+    try {
+      await VoucherService.ensureStudentDefaultVoucher();
+      final sanUid = await _findUidByNim(targetStudentNim);
+      if (sanUid != null) {
+        await _db
+            .collection('users')
+            .doc(sanUid)
+            .collection('claimed_vouchers')
+            .doc('default_maba_50')
+            .delete();
+      }
+      VoucherService.invalidateCache();
+    } catch (_) {}
+
+    // 2. Pastikan 6 zona USU tersedia
+    try {
+      final zA = await _db.collection('zones').doc('A').get();
+      if (!zA.exists) {
+        await seedZones();
+      }
+    } catch (_) {}
+
+    // 3. Sinkron jadwal One-Way hari ini (jam saat ini + 25 menit) untuk NIM 241402011 & driver 1 zona
+    try {
+      await seedRelativeOneWayForTargetNim();
+    } catch (_) {}
+  }
+
+  /// Isi jadwal kuliah HARI INI (mencatat tanggal & waktu saat ini + 25 menit, gap > 3 menit)
+  /// untuk mahasiswa NIM `241402011` (San Jossye) dan Driver Mahasiswa `driverm3` dengan
+  /// fakultas & zona yang **identik** agar simulasi One-Way langsung cocok.
+  /// Membutuhkan `request.auth != null` (aman dipanggil tanpa signOut).
+  Future<String> seedRelativeOneWayForTargetNim({
+    String targetNim = targetStudentNim,
+    DateTime? nowOverride,
+  }) async {
     final now = nowOverride ?? DateTime.now();
-    final startDt = DateTime(now.year, now.month, now.day, now.hour, now.minute)
-        .add(const Duration(minutes: 20));
-    final endDt = startDt.add(const Duration(minutes: 100));
+    DateTime startDt =
+        DateTime(now.year, now.month, now.day, now.hour, now.minute)
+            .add(const Duration(minutes: 25));
+    if (startDt.day != now.day) {
+      startDt = DateTime(now.year, now.month, now.day, 23, 50);
+    }
+    DateTime endDt = startDt.add(const Duration(minutes: 100));
+    if (endDt.day != now.day) {
+      endDt = DateTime(now.year, now.month, now.day, 23, 59);
+    }
 
     String fmtHm(DateTime dt) =>
         '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 
     final startTime = fmtHm(startDt);
     final endTime = fmtHm(endDt);
-    final dayOfWeek = startDt.weekday; // 1=Senin .. 7=Minggu
+    final dayOfWeek = now.weekday;
+    final isoNow = now.toIso8601String();
+
+    // Cari user NIM 241402011 (San Jossye) dan baca fakultas/jurusannya secara dinamis
+    final studentUid = await _findUidByNim(targetNim);
+    String resolvedFacultas = 'FASILKOMTI';
+    String? resolvedJurusan;
+    if (studentUid != null) {
+      final studentSnap = await _db.collection('users').doc(studentUid).get();
+      final sData = studentSnap.data() ?? {};
+      final rawFac =
+          (sData['facultas'] ?? sData['faculty'] ?? '').toString().trim();
+      final rawJur =
+          (sData['jurusan'] ?? sData['department'] ?? '').toString().trim();
+      if (rawFac.isNotEmpty &&
+          zoneOfUser(rawFac, rawJur.isEmpty ? null : rawJur) != null) {
+        resolvedFacultas = rawFac;
+        if (rawJur.isNotEmpty) resolvedJurusan = rawJur;
+      }
+    }
+
+    final resolvedZone =
+        zoneOfUser(resolvedFacultas, resolvedJurusan) ?? 'A';
+    final building = _buildingForZone(resolvedZone);
+    final courseName = 'Kuliah Terjadwal ($resolvedFacultas · Zona $resolvedZone)';
+
+    // 1. Tulis/perbarui jadwal hari ini untuk NIM 241402011 (tanpa menghapus jadwal manual miliknya)
+    if (studentUid != null) {
+      await _db
+          .collection('users')
+          .doc(studentUid)
+          .collection('schedules')
+          .doc('demo_relative')
+          .set({
+        'userId': studentUid,
+        'courseName': courseName,
+        'courseType': 'regular',
+        'room': 'R.101',
+        'building': building,
+        'dayOfWeek': dayOfWeek,
+        'startTime': startTime,
+        'endTime': endTime,
+        'createdAt': isoNow,
+      });
+      await _db.collection('users').doc(studentUid).set({
+        'hasSchedule': true,
+        'updatedAt': isoNow,
+      }, SetOptions(merge: true));
+    }
+
+    // 2. Pastikan Driver Mahasiswa 1 zona (`driverm3`) ada, fakultas/zona identik, online, di luar kampus
+    final driverUid = await _ensureCompanionDriverAccountWithoutSignOut(
+      facultas: resolvedFacultas,
+      jurusan: resolvedJurusan,
+    );
+    if (driverUid != null) {
+      await _db
+          .collection('users')
+          .doc(driverUid)
+          .collection('schedules')
+          .doc('demo_relative')
+          .set({
+        'userId': driverUid,
+        'courseName': courseName,
+        'courseType': 'regular',
+        'room': 'R.101',
+        'building': building,
+        'dayOfWeek': dayOfWeek,
+        'startTime': startTime,
+        'endTime': endTime,
+        'createdAt': isoNow,
+      });
+      await _db.collection('users').doc(driverUid).set({
+        'facultas': resolvedFacultas,
+        'jurusan': resolvedJurusan,
+        'isVerified': true,
+        'verificationStatus': 'approved',
+        'isActive': true,
+        'isOnline': true,
+        'lastSeenAt': isoNow,
+        'lastLat': 3.5595,
+        'lastLng': 98.6512,
+        'hasSchedule': true,
+        'updatedAt': isoNow,
+      }, SetOptions(merge: true));
+    }
+
+    return 'Jadwal One-Way hari ini (hari ke-$dayOfWeek) $startTime-$endTime disinkronkan untuk NIM $targetNim & $companionDriverUsername ($resolvedFacultas · Zona $resolvedZone · $building).';
+  }
+
+  /// Buat jadwal kuliah HARI INI (mengambil tanggal & jam saat seeding dijalankan)
+  /// untuk NIM `241402011` (San Jossye) + driver 1 zona (`driverm3`), serta driver demo lainnya.
+  Future<String> seedRelativeDemoSchedule({DateTime? nowOverride}) async {
+    final now = nowOverride ?? DateTime.now();
+    DateTime startDt =
+        DateTime(now.year, now.month, now.day, now.hour, now.minute)
+            .add(const Duration(minutes: 20));
+    if (startDt.day != now.day) {
+      startDt = DateTime(now.year, now.month, now.day, 23, 50);
+    }
+    DateTime endDt = startDt.add(const Duration(minutes: 100));
+    if (endDt.day != now.day) {
+      endDt = DateTime(now.year, now.month, now.day, 23, 59);
+    }
+
+    String fmtHm(DateTime dt) =>
+        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+
+    final startTime = fmtHm(startDt);
+    final endTime = fmtHm(endDt);
+    final dayOfWeek = now.weekday;
     final isoNow = now.toIso8601String();
 
     final targets = [
       {
         'username': 'driverm',
         'email': 'driverm.demo@gaskampus-dev.com',
-        'courseName': 'Kelas Demo Searah (FMIPA)',
+        'courseName': 'Kelas Demo One-Way (FMIPA)',
         'room': 'R.101',
-        'building': 'Gedung FMIPA',
+        'building': 'Gedung FMIPA USU',
+        'isDriver': 'true',
       },
       {
         'username': 'driverm2',
         'email': 'driverm2.demo@gaskampus-dev.com',
-        'courseName': 'Kelas Demo Searah (FEB)',
+        'courseName': 'Kelas Demo One-Way (FEB)',
         'room': 'R.101',
-        'building': 'Gedung FEB',
+        'building': 'Gedung FEB USU',
+        'isDriver': 'true',
       },
     ];
 
@@ -587,12 +1039,9 @@ class SeedService {
         password: demoPassword,
       );
       final uid = cred.user!.uid;
-      await _db
-          .collection('users')
-          .doc(uid)
-          .collection('schedules')
-          .doc('demo_relative')
-          .set({
+      final schedCol = _db.collection('users').doc(uid).collection('schedules');
+
+      await schedCol.doc('demo_relative').set({
         'userId': uid,
         'courseName': t['courseName'],
         'courseType': 'regular',
@@ -603,9 +1052,32 @@ class SeedService {
         'endTime': endTime,
         'createdAt': isoNow,
       });
+
+      await _db.collection('users').doc(uid).set({
+        'isOnline': true,
+        'lastSeenAt': isoNow,
+        'lastLat': 3.5595,
+        'lastLng': 98.6512,
+        'hasSchedule': true,
+        'updatedAt': isoNow,
+      }, SetOptions(merge: true));
       await _auth.signOut();
     }
 
-    return 'Jadwal demo hari ini (hari ke-$dayOfWeek) diset: $startTime - $endTime untuk driverm & driverm2.';
+    // Sinkronisasi utama untuk NIM 241402011 (San Jossye) & driver 1 zona (driverm3)
+    String primaryMsg = '';
+    try {
+      await _auth.signInWithEmailAndPassword(
+        email: companionDriverEmail,
+        password: demoPassword,
+      );
+      primaryMsg = await seedRelativeOneWayForTargetNim(nowOverride: now);
+    } finally {
+      await _auth.signOut();
+    }
+
+    return primaryMsg.isNotEmpty
+        ? primaryMsg
+        : 'Jadwal One-Way hari ini (hari ke-$dayOfWeek) diset $startTime-$endTime.';
   }
 }

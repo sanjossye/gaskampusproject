@@ -93,12 +93,42 @@ class CourseScheduleItem {
 /// Penyimpanan sesi lokal jadwal kuliah agar jadwal yang baru diisi saat
 /// registrasi atau ditambah di aplikasi langsung tampil seketika (real-time + offline-safe).
 class StudentScheduleStore {
+  static String? _ownerUid;
+
   static final ValueNotifier<List<CourseScheduleItem>> schedulesNotifier =
       ValueNotifier<List<CourseScheduleItem>>([]);
 
-  static List<CourseScheduleItem> get items => schedulesNotifier.value;
+  static String? get ownerUid => _ownerUid;
 
-  static void setSchedules(List<CourseScheduleItem> list) {
+  static List<CourseScheduleItem> get items {
+    final currentUid = FirebaseAuth.instance.currentUser?.uid;
+    if (_ownerUid != null && currentUid != null && _ownerUid != currentUid) {
+      clear();
+    }
+    return schedulesNotifier.value;
+  }
+
+  /// Pastikan store hanya menyimpan jadwal milik [uid] yang sedang login.
+  /// Jika akun berganti, data sesi lokal milik akun sebelumnya langsung dibersihkan.
+  static void ensureOwner(String? uid) {
+    if (uid == null || uid.isEmpty) {
+      clear();
+      return;
+    }
+    if (_ownerUid != uid) {
+      _ownerUid = uid;
+      schedulesNotifier.value = const [];
+    }
+  }
+
+  static void clear() {
+    _ownerUid = null;
+    schedulesNotifier.value = const [];
+  }
+
+  static void setSchedules(List<CourseScheduleItem> list, {String? ownerUid}) {
+    final uid = ownerUid ?? FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) _ownerUid = uid;
     final sorted = List<CourseScheduleItem>.from(list)
       ..sort((a, b) {
         final cmpDay = a.dayOfWeek.compareTo(b.dayOfWeek);
@@ -108,15 +138,19 @@ class StudentScheduleStore {
     schedulesNotifier.value = sorted;
   }
 
-  static void addSchedule(CourseScheduleItem item) {
+  static void addSchedule(CourseScheduleItem item, {String? ownerUid}) {
+    final uid = ownerUid ?? FirebaseAuth.instance.currentUser?.uid;
+    ensureOwner(uid);
     final updated = [...schedulesNotifier.value, item];
-    setSchedules(updated);
+    setSchedules(updated, ownerUid: uid);
   }
 
-  static void removeSchedule(String id) {
+  static void removeSchedule(String id, {String? ownerUid}) {
+    final uid = ownerUid ?? FirebaseAuth.instance.currentUser?.uid;
+    ensureOwner(uid);
     final updated =
         schedulesNotifier.value.where((e) => e.id != id).toList();
-    setSchedules(updated);
+    setSchedules(updated, ownerUid: uid);
   }
 }
 
@@ -438,6 +472,7 @@ class _MahasiswaScheduleSectionState extends State<MahasiswaScheduleSection> {
   void initState() {
     super.initState();
     final uid = FirebaseAuth.instance.currentUser?.uid;
+    StudentScheduleStore.ensureOwner(uid);
     if (uid != null) {
       _schedulesStream = FirebaseFirestore.instance
           .collection('users')
@@ -452,6 +487,7 @@ class _MahasiswaScheduleSectionState extends State<MahasiswaScheduleSection> {
   Future<void> _syncUserDocSchedules() async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
+    StudentScheduleStore.ensureOwner(uid);
     try {
       final doc = await FirebaseFirestore.instance
           .collection('users')
@@ -475,10 +511,7 @@ class _MahasiswaScheduleSectionState extends State<MahasiswaScheduleSection> {
           }
         }
         if (parsed.isNotEmpty) {
-          StudentScheduleStore.setSchedules([
-            ...StudentScheduleStore.items,
-            ...parsed,
-          ]);
+          StudentScheduleStore.setSchedules(parsed, ownerUid: uid);
         }
       }
     } catch (_) {}
@@ -1015,6 +1048,7 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
   void initState() {
     super.initState();
     final uid = FirebaseAuth.instance.currentUser?.uid;
+    StudentScheduleStore.ensureOwner(uid);
     if (uid != null) {
       _schedulesStream = FirebaseFirestore.instance
           .collection('users')
@@ -1034,9 +1068,9 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
     );
     if (added == null) return;
 
-    StudentScheduleStore.addSchedule(added);
-
     final uid = FirebaseAuth.instance.currentUser?.uid;
+    StudentScheduleStore.addSchedule(added, ownerUid: uid);
+
     if (uid != null) {
       try {
         await FirebaseFirestore.instance
@@ -1061,8 +1095,8 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
   }
 
   Future<void> _handleDeleteSchedule(CourseScheduleItem item) async {
-    StudentScheduleStore.removeSchedule(item.id);
     final uid = FirebaseAuth.instance.currentUser?.uid;
+    StudentScheduleStore.removeSchedule(item.id, ownerUid: uid);
     if (uid != null && !item.id.startsWith('sched_')) {
       try {
         await FirebaseFirestore.instance

@@ -5,6 +5,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:gas_kampusapp/services/fare_pricing_service.dart';
+import 'package:gas_kampusapp/services/form_draft_store.dart';
+import 'package:gas_kampusapp/services/ride_dispatch_service.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 
 // ── Polygon dari geojson.json (LatLng = dibalik dari [lng, lat]) ──────────
@@ -449,6 +451,456 @@ void main() {
       final b = LatLng(3.5612, 98.6540);
       expect(haversineKm(a, b), lessThan(1.0));
       expect(haversineKm(a, b), greaterThan(0.1));
+    });
+  });
+
+  // ── Service Area Geofence, Receipt Number, & Status Transition ────────────
+
+  group('isWithinServiceArea', () {
+    test('USU & pusat Kota Medan berada di dalam jangkauan', () {
+      expect(isWithinServiceArea(const LatLng(3.5612, 98.6540)), isTrue);
+      expect(isWithinServiceArea(const LatLng(3.5952, 98.6722)), isTrue);
+    });
+
+    test('lokasi di luar polygon (Jakarta, Binjai jauh, Belawan utara) ditolak', () {
+      expect(isWithinServiceArea(const LatLng(-6.2088, 106.8456)), isFalse);
+      expect(isWithinServiceArea(const LatLng(3.7500, 98.6500)), isFalse);
+      expect(isWithinServiceArea(const LatLng(3.4000, 98.6500)), isFalse);
+      expect(isWithinServiceArea(const LatLng(3.5600, 98.5000)), isFalse);
+      expect(isWithinServiceArea(const LatLng(3.5600, 98.8500)), isFalse);
+    });
+  });
+
+  group('generateReceiptNumber', () {
+    test('format GK-XXXXXXXX dan unik per pesanan', () {
+      final regex = RegExp(r'^GK-\d{8}$');
+      final generated = <String>{};
+      for (int i = 0; i < 20; i++) {
+        final code = generateReceiptNumber();
+        expect(regex.hasMatch(code), isTrue, reason: 'Invalid format: $code');
+        generated.add(code);
+      }
+      expect(generated.length, greaterThan(15));
+    });
+  });
+
+  group('validateDriverStatusTransition', () {
+    test('urutan valid dalam radius <= 500m mengembalikan null', () {
+      expect(
+        validateDriverStatusTransition(
+          currentStatus: 'onPickup',
+          targetStatus: 'arrived',
+          distanceToTargetMeters: 120,
+        ),
+        isNull,
+      );
+      expect(
+        validateDriverStatusTransition(
+          currentStatus: 'arrived',
+          targetStatus: 'onTrip',
+          distanceToTargetMeters: 50,
+        ),
+        isNull,
+      );
+      expect(
+        validateDriverStatusTransition(
+          currentStatus: 'onTrip',
+          targetStatus: 'completed',
+          distanceToTargetMeters: 499,
+        ),
+        isNull,
+      );
+    });
+
+    test('lompat status atau mundur ditolak', () {
+      expect(
+        validateDriverStatusTransition(
+          currentStatus: 'onPickup',
+          targetStatus: 'completed',
+          distanceToTargetMeters: 10,
+        ),
+        isNotNull,
+      );
+      expect(
+        validateDriverStatusTransition(
+          currentStatus: 'onPickup',
+          targetStatus: 'onTrip',
+          distanceToTargetMeters: 10,
+        ),
+        isNotNull,
+      );
+      expect(
+        validateDriverStatusTransition(
+          currentStatus: 'onTrip',
+          targetStatus: 'arrived',
+          distanceToTargetMeters: 10,
+        ),
+        isNotNull,
+      );
+    });
+
+    test('jarak > 500m ditolak untuk arrived, onTrip, maupun completed', () {
+      expect(
+        validateDriverStatusTransition(
+          currentStatus: 'onPickup',
+          targetStatus: 'arrived',
+          distanceToTargetMeters: 650,
+        ),
+        contains('500 m'),
+      );
+      expect(
+        validateDriverStatusTransition(
+          currentStatus: 'arrived',
+          targetStatus: 'onTrip',
+          distanceToTargetMeters: 520,
+        ),
+        contains('500 m'),
+      );
+      expect(
+        validateDriverStatusTransition(
+          currentStatus: 'onTrip',
+          targetStatus: 'completed',
+          distanceToTargetMeters: 800,
+        ),
+        contains('500 m'),
+      );
+    });
+  });
+
+  group('evaluateTier — One-Way Berangkat & Pulang (Campus Boundary)', () {
+    final driverOutside = const LatLng(3.5595, 98.6512); // Jl. Abdul Hakim (luar kampus)
+    final driverInside = const LatLng(3.5612, 98.6550); // di dalam kampus USU
+    final pickupOutside = const LatLng(3.5608, 98.6512); // Jl. Abdul Hakim
+    final pickupInside = const LatLng(3.5620, 98.6560); // dalam kampus USU (< 1 km dari driverInside)
+    final destFmipa = const LatLng(3.5608, 98.6545); // FMIPA Zona D
+    final destHomeOutside = const LatLng(3.5835, 98.6716); // Sun Plaza (luar kampus)
+
+    test('isInsideCampusArea membedakan titik dalam kampus vs Jl. Abdul Hakim', () {
+      expect(isInsideCampusArea(driverInside), isTrue);
+      expect(isInsideCampusArea(destFmipa), isTrue);
+      expect(isInsideCampusArea(driverOutside), isFalse);
+      expect(isInsideCampusArea(destHomeOutside), isFalse);
+    });
+
+    test('Berangkat: jam 09:00 sebelum kelas 13:00 (driver luar kampus) → Tier 1', () {
+      final tier = evaluateTier(
+        driverRole: 'driver_kampus',
+        driverIsOnline: true,
+        driverFacultas: 'FMIPA',
+        driverJurusan: null,
+        driverSchedulesToday: const [
+          ScheduleInfo(startHour: 13, startMinute: 0, endHour: 14, endMinute: 40),
+        ],
+        pickup: pickupOutside,
+        destination: destFmipa,
+        driverPosition: driverOutside,
+        now: DateTime(2026, 12, 18, 9, 0),
+        zones: _allZones,
+      );
+      expect(tier, 1);
+    });
+
+    test('Berangkat: driver sudah di dalam kampus → bukan One-Way Berangkat (Tier 2)', () {
+      final tier = evaluateTier(
+        driverRole: 'driver_kampus',
+        driverIsOnline: true,
+        driverFacultas: 'FMIPA',
+        driverJurusan: null,
+        driverSchedulesToday: const [
+          ScheduleInfo(startHour: 13, startMinute: 0, endHour: 14, endMinute: 40),
+        ],
+        pickup: pickupOutside,
+        destination: destFmipa,
+        driverPosition: driverInside,
+        now: DateTime(2026, 12, 18, 12, 40),
+        zones: _allZones,
+      );
+      expect(tier, 2);
+    });
+
+    test('Berangkat: kurang dari 3 menit sebelum kelas (09:31 utk kelas 09:33) → Tier 2', () {
+      final tier = evaluateTier(
+        driverRole: 'driver_kampus',
+        driverIsOnline: true,
+        driverFacultas: 'FMIPA',
+        driverJurusan: null,
+        driverSchedulesToday: const [ScheduleInfo(startHour: 9, startMinute: 33)],
+        pickup: pickupOutside,
+        destination: destFmipa,
+        driverPosition: driverOutside,
+        now: DateTime(2026, 12, 18, 9, 31),
+        zones: _allZones,
+      );
+      expect(tier, 2);
+    });
+
+    test('Pulang: setelah kelas selesai, driver & jemput di kampus, tujuan luar kampus (<= 1 km) → Tier 1', () {
+      final tier = evaluateTier(
+        driverRole: 'driver_kampus',
+        driverIsOnline: true,
+        driverFacultas: 'FMIPA',
+        driverJurusan: null,
+        driverSchedulesToday: const [
+          ScheduleInfo(startHour: 10, startMinute: 0, endHour: 11, endMinute: 40),
+        ],
+        pickup: pickupInside,
+        destination: destHomeOutside,
+        driverPosition: driverInside,
+        now: DateTime(2026, 12, 18, 14, 0), // gap waktu bebas setelah kelas selesai
+        zones: _allZones,
+      );
+      expect(tier, 1);
+    });
+
+    test('Pulang: jarak driver ke jemput > 1.5 km → Tier 2', () {
+      final farPickupInside = const LatLng(3.5675, 98.6604);
+      final southDriverInside = const LatLng(3.5562, 98.6532); // ~1.49 km -> pakai roadDetourKmOverride 1.8 km
+      final tier = evaluateTier(
+        driverRole: 'driver_kampus',
+        driverIsOnline: true,
+        driverFacultas: 'FMIPA',
+        driverJurusan: null,
+        driverSchedulesToday: const [
+          ScheduleInfo(startHour: 10, startMinute: 0, endHour: 11, endMinute: 40),
+        ],
+        pickup: farPickupInside,
+        destination: destHomeOutside,
+        driverPosition: southDriverInside,
+        now: DateTime(2026, 12, 18, 14, 0),
+        zones: _allZones,
+        roadDetourKmOverride: 1.8,
+      );
+      expect(tier, 2);
+    });
+
+    test('Road route detour: 0 km (tepat di jalur terpendek) & 1.4 km → Tier 1, 1.8 km (> 1.5 km) → Tier 2', () {
+      final sched = const [
+        ScheduleInfo(startHour: 13, startMinute: 0, endHour: 14, endMinute: 40),
+      ];
+      expect(
+        evaluateTier(
+          driverRole: 'driver_kampus',
+          driverIsOnline: true,
+          driverFacultas: 'FMIPA',
+          driverJurusan: null,
+          driverSchedulesToday: sched,
+          pickup: pickupOutside,
+          destination: destFmipa,
+          driverPosition: driverOutside,
+          now: DateTime(2026, 12, 18, 9, 0),
+          zones: _allZones,
+          roadDetourKmOverride: 0.0,
+        ),
+        1,
+      );
+      expect(
+        evaluateTier(
+          driverRole: 'driver_kampus',
+          driverIsOnline: true,
+          driverFacultas: 'FMIPA',
+          driverJurusan: null,
+          driverSchedulesToday: sched,
+          pickup: pickupOutside,
+          destination: destFmipa,
+          driverPosition: driverOutside,
+          now: DateTime(2026, 12, 18, 9, 0),
+          zones: _allZones,
+          roadDetourKmOverride: 1.4,
+        ),
+        1,
+      );
+      expect(
+        evaluateTier(
+          driverRole: 'driver_kampus',
+          driverIsOnline: true,
+          driverFacultas: 'FMIPA',
+          driverJurusan: null,
+          driverSchedulesToday: sched,
+          pickup: pickupOutside,
+          destination: destFmipa,
+          driverPosition: driverOutside,
+          now: DateTime(2026, 12, 18, 9, 0),
+          zones: _allZones,
+          roadDetourKmOverride: 1.8,
+        ),
+        2,
+      );
+      // Strategi polyline rute terpendek: jika mahasiswa tepat di jalur rute terpendek driver
+      // (jarak ke polyline ~0 km), tetap lolos One-Way meski OSRM menambah putar balik jalan 1 arah (2.2 km)
+      final directPolyline = [driverOutside, pickupOutside, destFmipa];
+      expect(
+        evaluateTier(
+          driverRole: 'driver_kampus',
+          driverIsOnline: true,
+          driverFacultas: 'FMIPA',
+          driverJurusan: null,
+          driverSchedulesToday: sched,
+          pickup: pickupOutside,
+          destination: destFmipa,
+          driverPosition: driverOutside,
+          now: DateTime(2026, 12, 18, 9, 0),
+          zones: _allZones,
+          roadDetourKmOverride: 2.2,
+          driverDirectRoutePoints: directPolyline,
+        ),
+        1,
+      );
+    });
+  });
+
+  group('FormDraftStore — isolasi per-user & persistensi antar halaman', () {
+    test('menyimpan draft per uid dan otomatis bersih saat ganti user atau logout', () {
+      FormDraftStore.clearAll();
+      FormDraftStore.saveRideDraft(
+        'uid_a',
+        const RideOrderDraft(
+          pickupAddress: 'Jl. Abdul Hakim',
+          destAddress: 'FMIPA USU',
+          isManualPickup: true,
+          driverNote: 'Tunggu depan gerbang',
+        ),
+      );
+      expect(FormDraftStore.getRideDraft('uid_a')?.pickupAddress, 'Jl. Abdul Hakim');
+      expect(FormDraftStore.getRideDraft('uid_a')?.driverNote, 'Tunggu depan gerbang');
+      // Ganti ke user lain -> draft lama otomatis bersih
+      expect(FormDraftStore.getRideDraft('uid_b'), isNull);
+    });
+  });
+
+  group('Anti-bocor Dispatch Timeout & Diskon 30%', () {
+    test('multiplier 1.0 (0%) otomatis fallback ke diskon 30% (0.70)', () {
+      expect(
+        FarePricingService.applyTierMultiplier(11868, 1, customMultiplier: 1.0),
+        8500,
+      );
+    });
+
+    test('dispatching menahan notifikasi untuk semua driver', () {
+      final order = {
+        'status': 'searching',
+        'dispatchState': 'dispatching',
+        'offeredDriverId': '__dispatching__',
+      };
+      expect(
+        RideDispatchService.isOfferOpenForDriver(order, 'driverm', driverRole: 'driver_kampus'),
+        isFalse,
+      );
+      expect(
+        RideDispatchService.isOfferOpenForDriver(order, 'driveru', driverRole: 'driver_umum'),
+        isFalse,
+      );
+    });
+
+    test('timeout 15 detik menutup total dari Driver Mahasiswa dan eksklusif ke Driver Umum', () {
+      final expiredAt = DateTime.now().subtract(const Duration(seconds: 20)).toIso8601String();
+      final timedOutOrder = {
+        'status': 'searching',
+        'dispatchState': 'offered',
+        'offeredDriverId': 'driverm',
+        'offeredDriverRole': 'driver_kampus',
+        'offeredAt': expiredAt,
+      };
+      // Tidak boleh terbuka lagi ke driverm maupun driverm2
+      expect(
+        RideDispatchService.isOfferOpenForDriver(timedOutOrder, 'driverm', driverRole: 'driver_kampus'),
+        isFalse,
+      );
+      expect(
+        RideDispatchService.isOfferOpenForDriver(timedOutOrder, 'driverm2', driverRole: 'driver_kampus'),
+        isFalse,
+      );
+      // Terbuka untuk Driver Umum
+      expect(
+        RideDispatchService.isOfferOpenForDriver(timedOutOrder, 'driveru', driverRole: 'driver_umum'),
+        isTrue,
+      );
+
+      // Setelah escalatedToGeneralOnly: true, semua driver_kampus tetap diblokir
+      final escalatedOrder = {
+        'status': 'searching',
+        'dispatchState': 'broadcast',
+        'offeredDriverId': null,
+        'escalatedToGeneralOnly': true,
+        'rejectedDrivers': ['driverm'],
+      };
+      expect(
+        RideDispatchService.isOfferOpenForDriver(escalatedOrder, 'driverm', driverRole: 'driver_kampus'),
+        isFalse,
+      );
+      expect(
+        RideDispatchService.isOfferOpenForDriver(escalatedOrder, 'driverm2', driverRole: 'driver_kampus'),
+        isFalse,
+      );
+      expect(
+        RideDispatchService.isOfferOpenForDriver(escalatedOrder, 'driveru', driverRole: 'driver_umum'),
+        isTrue,
+      );
+    });
+
+    test('order searching lebih dari 1 menit tidak lagi dibuka ke driver mana pun', () {
+      final staleOrder = {
+        'status': 'searching',
+        'dispatchState': 'broadcast',
+        'offeredDriverId': null,
+        'createdAt': DateTime.now().subtract(const Duration(seconds: 75)).toIso8601String(),
+      };
+      expect(
+        RideDispatchService.isOfferOpenForDriver(staleOrder, 'driverm', driverRole: 'driver_kampus'),
+        isFalse,
+      );
+      expect(
+        RideDispatchService.isOfferOpenForDriver(staleOrder, 'driveru', driverRole: 'driver_umum'),
+        isFalse,
+      );
+    });
+  });
+
+  group('FarePricingService.calculateFinalBreakdown (Akumulasi One-Way + Voucher)', () {
+    test('One-Way 30% + Voucher Rp 5.000 pada Rp 10.000 terakumulasi tepat menjadi Rp 2.000', () {
+      final b = FarePricingService.calculateFinalBreakdown(
+        baseFare: 10000,
+        isOneWay: true,
+        voucherDiscount: 5000,
+        voucherTitle: 'Diskon Mahasiswa Baru 50%',
+      );
+      expect(b.baseFare, 10000);
+      expect(b.isOneWay, isTrue);
+      expect(b.oneWayDiscountPercent, 30);
+      expect(b.oneWayDiscount, 3000);
+      expect(b.voucherDiscount, 5000);
+      expect(b.finalFare, 2000);
+      expect(b.baseFare - b.oneWayDiscount - b.voucherDiscount, b.finalFare);
+      expect(b.summaryText, contains('One-Way 30%'));
+      expect(b.summaryText, contains('Voucher Diskon Mahasiswa Baru 50%'));
+      expect(b.summaryText, contains('Rp 2.000'));
+    });
+
+    test('akumulasi potongan besar tetap menjaga batas bawah Rp 1.000 & selisih tetap akurat', () {
+      final b = FarePricingService.calculateFinalBreakdown(
+        baseFare: 5000,
+        isOneWay: true,
+        voucherDiscount: 5000,
+        voucherTitle: 'MABA50',
+      );
+      // 5000 * 0.70 = 3500 (One-Way = 1500), sisa 3500 - floor 1000 => voucher efektif 2500 => akhir 1000
+      expect(b.oneWayDiscount, 1500);
+      expect(b.voucherDiscount, 2500);
+      expect(b.finalFare, 1000);
+      expect(b.baseFare - b.oneWayDiscount - b.voucherDiscount, b.finalFare);
+    });
+
+    test('tanpa One-Way hanya memotong voucher dan total konsisten', () {
+      final b = FarePricingService.calculateFinalBreakdown(
+        baseFare: 10000,
+        isOneWay: false,
+        voucherDiscount: 3000,
+        voucherTitle: 'GASRIDE3K',
+      );
+      expect(b.isOneWay, isFalse);
+      expect(b.oneWayDiscount, 0);
+      expect(b.voucherDiscount, 3000);
+      expect(b.finalFare, 7000);
+      expect(b.baseFare - b.oneWayDiscount - b.voucherDiscount, b.finalFare);
     });
   });
 }

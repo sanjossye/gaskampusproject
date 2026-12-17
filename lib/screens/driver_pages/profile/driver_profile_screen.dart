@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../../../main.dart';
 import '../../../models/user_model.dart';
+import '../../../services/auth_services.dart';
 import '../../../services/zone_service.dart';
 import '../../../widgets/app_popup_dialog.dart';
 import '../../login_screen.dart';
@@ -551,7 +552,7 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                                       }, SetOptions(merge: true));
                                 } catch (_) {}
                               }
-                              await FirebaseAuth.instance.signOut();
+                              await AuthService().logout();
                               if (!context.mounted) return;
                               Navigator.pushAndRemoveUntil(
                                 context,

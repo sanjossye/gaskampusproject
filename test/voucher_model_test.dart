@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gas_kampusapp/models/voucher_model.dart';
+import 'package:gas_kampusapp/services/voucher_service.dart';
 
 void main() {
   group('VoucherModel toMap() / fromMap() & copyWith()', () {
@@ -76,6 +77,81 @@ void main() {
       expect(updated.title, base.title);
       expect(updated.isActive, isFalse);
       expect(updated.discountValue, 5000);
+    });
+  });
+
+  group('VoucherService.calculateDiscount, validateForOrder & VoucherUsageRecord', () {
+    test('diskon persentase mematuhi maxDiscount & minOrder', () {
+      final v = VoucherModel(
+        id: 'default_1',
+        code: 'MABAGAS',
+        title: 'Diskon 50%',
+        description: 'Min 10rb',
+        discountType: 'percent',
+        discountValue: 50,
+        maxDiscount: 5000,
+        minOrder: 10000,
+        validUntilText: '2026',
+        createdAt: DateTime(2026, 12, 18),
+      );
+      expect(VoucherService.calculateDiscount(v, 8000), 0); // di bawah minOrder
+      expect(VoucherService.calculateDiscount(v, 10000), 5000); // tepat 50% = 5000
+      expect(VoucherService.calculateDiscount(v, 20000), 5000); // dibatasi maxDiscount 5000
+    });
+
+    test('diskon fixed tidak melebihi nominal order dan memvalidasi kategori/kuota', () {
+      final v = VoucherModel(
+        id: 'default_fixed',
+        code: 'HEMAT5K',
+        title: 'Potongan 5rb',
+        description: '',
+        category: 'ANTAR',
+        discountType: 'fixed',
+        discountValue: 5000,
+        minOrder: 0,
+        quota: 10,
+        usedCount: 2,
+        validUntilText: '2026',
+        createdAt: DateTime(2026, 12, 18),
+      );
+      expect(VoucherService.calculateDiscount(v, 12000), 5000);
+      expect(VoucherService.calculateDiscount(v, 4000), 4000);
+      expect(
+        VoucherService.validateForOrder(
+          v,
+          orderAmount: 10000,
+          targetCategory: 'ANTAR',
+        ),
+        isNull,
+      );
+      expect(
+        VoucherService.validateForOrder(
+          v,
+          orderAmount: 10000,
+          targetCategory: 'MAKAN',
+        ),
+        isNotNull,
+      );
+    });
+
+    test('VoucherUsageRecord mem-parse catatan pemakaian dengan aman', () {
+      final usage = VoucherUsageRecord.fromMap(
+        {
+          'voucherId': 'v1',
+          'code': 'MABAGAS',
+          'title': 'Diskon Maba',
+          'category': 'antar',
+          'serviceLabel': 'GasRide Kampus',
+          'savedAmount': 5000,
+          'status': 'Terpakai',
+          'usedAt': '2026-12-18T02:00:00',
+        },
+        'u1',
+      );
+      expect(usage.id, 'u1');
+      expect(usage.category, 'ANTAR');
+      expect(usage.savedAmount, 5000);
+      expect(usage.status, 'Terpakai');
     });
   });
 }

@@ -285,10 +285,32 @@ class _LocationMapPickerScreenState extends State<LocationMapPickerScreen> {
     }
   }
 
-  void _confirmSelection() {
+  Future<void> _confirmSelection() async {
+    final typed = _searchController.text.trim();
+    if (typed.isNotEmpty &&
+        typed != _placeTitle.trim() &&
+        typed != widget.initialAddress.trim()) {
+      final results = await MapRouteService.searchPlaces(
+        typed,
+        nearPos: _selectedPos,
+      );
+      if (!mounted) return;
+      if (results.isNotEmpty) {
+        _selectedPos = results.first.position;
+        _placeTitle = results.first.title;
+      } else {
+        _selectedPos = await MapRouteService.searchOrResolveCoordinate(
+          typed,
+          nearPos: _selectedPos,
+        );
+        if (!mounted) return;
+        _placeTitle = typed;
+      }
+    }
     final fullAddr = _placeTitle.trim().isNotEmpty
         ? _placeTitle.trim()
         : '${_selectedPos.latitude.toStringAsFixed(5)}, ${_selectedPos.longitude.toStringAsFixed(5)}';
+    if (!mounted) return;
     Navigator.of(context).pop(
       PickedLocationResult(position: _selectedPos, address: fullAddr),
     );

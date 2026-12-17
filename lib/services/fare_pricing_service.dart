@@ -1,7 +1,56 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+
+/// Rincian akumulasi harga tunggal (Single Source of Truth) untuk seluruh layar & mutasi dompet.
+/// Menjamin: `baseFare - oneWayDiscount - voucherDiscount == finalFare` tepat hingga rupiah terakhir.
+class FareBreakdown {
+  final int baseFare;
+  final bool isOneWay;
+  final int oneWayDiscountPercent;
+  final int oneWayDiscount;
+  final int voucherDiscount;
+  final String? voucherTitle;
+  final int finalFare;
+
+  const FareBreakdown({
+    required this.baseFare,
+    required this.isOneWay,
+    required this.oneWayDiscountPercent,
+    required this.oneWayDiscount,
+    required this.voucherDiscount,
+    this.voucherTitle,
+    required this.finalFare,
+  });
+
+  int get totalDiscount => oneWayDiscount + voucherDiscount;
+  bool get hasAnyDiscount => totalDiscount > 0;
+
+  String get summaryText {
+    if (!hasAnyDiscount) {
+      return 'Harga normal ${FarePricingService.formatRupiah(finalFare)}';
+    }
+    final parts = <String>[
+      'Asli ${FarePricingService.formatRupiah(baseFare)}',
+    ];
+    if (isOneWay && oneWayDiscount > 0) {
+      parts.add(
+        'One-Way $oneWayDiscountPercent% (-${FarePricingService.formatRupiah(oneWayDiscount)})',
+      );
+    }
+    if (voucherDiscount > 0) {
+      final vLabel = (voucherTitle != null && voucherTitle!.trim().isNotEmpty)
+          ? voucherTitle!.trim()
+          : 'Promo';
+      parts.add(
+        'Voucher $vLabel (-${FarePricingService.formatRupiah(voucherDiscount)})',
+      );
+    }
+    return '${parts.join(' · ')} → Akhir ${FarePricingService.formatRupiah(finalFare)}';
+  }
+}
 
 /// Model tier jarak penarifan ojek GasKampus
 class FareTier {
@@ -83,6 +132,14 @@ class FarePricingService {
   static double get tier1Multiplier => _tier1Multiplier;
   static int? get accountCustomFarePerKm => _accountCustomFarePerKm;
 
+  /// Persentase diskon One-Way aktif (default 30%, dijamin tidak pernah 0%).
+  static int get oneWayDiscountPercent {
+    final m = (_tier1Multiplier > 0.0 && _tier1Multiplier <= 0.95)
+        ? _tier1Multiplier
+        : 0.70;
+    return ((1.0 - m) * 100).round().clamp(5, 90);
+  }
+
   /// Harga efektif untuk jarak 1 km pada akun yang sedang aktif
   static int get effectiveOneKmPrice {
     if (_accountCustomFarePerKm != null && _accountCustomFarePerKm! > 0) {
@@ -120,7 +177,8 @@ class FarePricingService {
     if (data.containsKey('tier1Multiplier')) {
       final raw = data['tier1Multiplier'];
       final double parsed = (raw is num) ? raw.toDouble() : -1.0;
-      final double validM = (parsed > 0.0 && parsed <= 1.0) ? parsed : 0.70;
+      // Harus <= 0.95 agar diskon One-Way tidak pernah menjadi 0% secara tidak sengaja (default 0.70 = 30%)
+      final double validM = (parsed > 0.0 && parsed <= 0.95) ? parsed : 0.70;
       if (validM != _tier1Multiplier) {
         _tier1Multiplier = validM;
         changed = true;
@@ -266,6 +324,65 @@ class FarePricingService {
     return ((motorFare * 1.8) / 500).ceil() * 500;
   }
 
+  /// Hitung akumulasi rincian harga akhir secara deterministik (One-Way + Voucher).
+  /// Dipakai bersama di layar Mahasiswa, Driver, Notifikasi, dan transaksi dompet GasPay
+  /// agar harga tidak pernah berubah-ubah dan setiap potongan tercatat jelas.
+  static FareBreakdown calculateFinalBreakdown({
+    required int baseFare,
+    required bool isOneWay,
+    int? oneWayDiscountPercentOverride,
+    int voucherDiscount = 0,
+    String? voucherTitle,
+    double? customOneWayMultiplier,
+  }) {
+    final safeBase = math.max(0, baseFare);
+    if (safeBase == 0) {
+      return FareBreakdown(
+        baseFare: 0,
+        isOneWay: isOneWay,
+        oneWayDiscountPercent: 0,
+        oneWayDiscount: 0,
+        voucherDiscount: 0,
+        voucherTitle: voucherTitle,
+        finalFare: 0,
+      );
+    }
+
+    int oneWayPct = 0;
+    int oneWayDisc = 0;
+    if (isOneWay) {
+      oneWayPct = (oneWayDiscountPercentOverride != null &&
+              oneWayDiscountPercentOverride > 0)
+          ? oneWayDiscountPercentOverride
+          : oneWayDiscountPercent;
+      final tierFare = applyTierMultiplier(
+        safeBase,
+        1,
+        customMultiplier: customOneWayMultiplier,
+      );
+      oneWayDisc = math.max(0, safeBase - tierFare);
+    }
+
+    final afterOneWay = math.max(0, safeBase - oneWayDisc);
+    // Jaga tarif akhir minimal Rp 1.000 (bila baseFare >= 1000) agar konsisten & tetap sah di transaksi
+    final int minFloor = safeBase >= 1000 ? 1000 : 0;
+    final int maxVoucherAllowed = math.max(0, afterOneWay - minFloor);
+    final int effectiveVoucher = voucherDiscount.clamp(0, maxVoucherAllowed);
+    final int finalFare = math.max(minFloor, afterOneWay - effectiveVoucher);
+
+    return FareBreakdown(
+      baseFare: safeBase,
+      isOneWay: isOneWay && oneWayDisc > 0,
+      oneWayDiscountPercent: (isOneWay && oneWayDisc > 0) ? oneWayPct : 0,
+      oneWayDiscount: oneWayDisc,
+      voucherDiscount: effectiveVoucher,
+      voucherTitle: (voucherTitle != null && voucherTitle.trim().isNotEmpty)
+          ? voucherTitle.trim()
+          : null,
+      finalFare: finalFare,
+    );
+  }
+
   /// Format angka integer ke format Rupiah (contoh: 5000 -> "Rp 5.000")
   static String formatRupiah(int amount) {
     final str = amount.abs().toString();
@@ -338,7 +455,7 @@ class FarePricingService {
     }
     if (tier1Multiplier != null) {
       _tier1Multiplier =
-          (tier1Multiplier > 0.0 && tier1Multiplier <= 1.0) ? tier1Multiplier : 0.70;
+          (tier1Multiplier > 0.0 && tier1Multiplier <= 0.95) ? tier1Multiplier : 0.70;
     }
     _notifyListeners();
 
@@ -398,7 +515,7 @@ class FarePricingService {
   static int applyTierMultiplier(int baseFare, int tier, {double? customMultiplier}) {
     if (tier == 1) {
       final rawM = customMultiplier ?? _tier1Multiplier;
-      final m = (rawM > 0.0 && rawM <= 1.0) ? rawM : 0.70;
+      final m = (rawM > 0.0 && rawM <= 0.95) ? rawM : 0.70;
       return ((baseFare * m) / 500).round() * 500;
     }
     return baseFare;

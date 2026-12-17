@@ -7,6 +7,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../../models/voucher_model.dart';
 import '../../services/fare_pricing_service.dart';
+import '../../services/form_draft_store.dart';
 import '../../services/map_route_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/ride_dispatch_service.dart';
@@ -64,23 +65,47 @@ class SessionOrderStore {
   /// Pesanan yang berusia >= 30 hari otomatis dihapus dari memori & database Firestore.
   static const int maxRetentionDays = 30;
 
-  static final List<LocalOrderRecord> orders = [];
+  static String? _ownerUid;
+  static final List<LocalOrderRecord> _orders = [];
+
+  /// Pastikan list lokal hanya berisi riwayat milik [uid] yang sedang aktif.
+  static void ensureOwner(String? uid) {
+    if (uid == null || uid.isEmpty) {
+      clearAll();
+      return;
+    }
+    if (_ownerUid != uid) {
+      _ownerUid = uid;
+      _orders.clear();
+    }
+  }
+
+  static List<LocalOrderRecord> get orders {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (_ownerUid != null && uid != null && _ownerUid != uid) {
+      clearAll();
+    }
+    return _orders;
+  }
 
   static bool isOlderThanOneMonth(DateTime createdAt) {
     return DateTime.now().difference(createdAt).inDays >= maxRetentionDays;
   }
 
   static void addOrder(LocalOrderRecord record) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    ensureOwner(uid);
     purgeOlderThanOneMonthLocal();
-    orders.insert(0, record);
+    _orders.insert(0, record);
   }
 
   static void clearAll() {
-    orders.clear();
+    _ownerUid = null;
+    _orders.clear();
   }
 
   static void purgeOlderThanOneMonthLocal() {
-    orders.removeWhere((o) => isOlderThanOneMonth(o.createdAt));
+    _orders.removeWhere((o) => isOlderThanOneMonth(o.createdAt));
   }
 
   /// Algoritma pembersihan otomatis pesanan yang sudah berusia >= 1 bulan (30 hari)
@@ -265,8 +290,43 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
         )) {
       _selectedVoucher = widget.initialVoucher;
     }
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final draft = FormDraftStore.getServiceDraft(uid, widget.serviceType);
+    if (draft != null) {
+      _itemsController.text = draft.items;
+      _vendorController.text = draft.vendor;
+      _originController.text = draft.origin;
+      _destinationController.text = draft.destination;
+      _noteController.text = draft.note;
+      _originPos = draft.originPos;
+      _destPos = draft.destPos;
+      _selectedPayment = draft.selectedPayment.clamp(0, 1);
+    }
+    _itemsController.addListener(_saveDraft);
+    _vendorController.addListener(_saveDraft);
+    _originController.addListener(_saveDraft);
+    _destinationController.addListener(_saveDraft);
+    _noteController.addListener(_saveDraft);
     _initGps();
     _listenWallet();
+  }
+
+  void _saveDraft() {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    FormDraftStore.saveServiceDraft(
+      uid,
+      widget.serviceType,
+      ServiceOrderDraft(
+        items: _itemsController.text,
+        vendor: _vendorController.text,
+        origin: _originController.text,
+        destination: _destinationController.text,
+        note: _noteController.text,
+        originPos: _originPos,
+        destPos: _destPos,
+        selectedPayment: _selectedPayment,
+      ),
+    );
   }
 
   int get _voucherDiscount {
@@ -556,6 +616,12 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
 
   @override
   void dispose() {
+    _saveDraft();
+    _itemsController.removeListener(_saveDraft);
+    _vendorController.removeListener(_saveDraft);
+    _originController.removeListener(_saveDraft);
+    _destinationController.removeListener(_saveDraft);
+    _noteController.removeListener(_saveDraft);
     _walletSub?.cancel();
     _itemsController.dispose();
     _vendorController.dispose();
@@ -728,6 +794,7 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
       return;
     }
 
+    FormDraftStore.clearServiceDraft(widget.serviceType);
     SessionOrderStore.addOrder(
       LocalOrderRecord(
         id: docId,

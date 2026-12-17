@@ -101,6 +101,25 @@ void main() {
       expect(summary.minutesUntilNext, 35);
       expect(summary.activeWindow?.isOneWay, isTrue);
     });
+
+    test('tidak crash (Invalid argument: 390) untuk jadwal dini hari (00:45)', () {
+      final midnightClass = [
+        const CourseScheduleItem(
+          id: 'demo_relative',
+          courseName: 'Kelas Demo One-Way (FMIPA)',
+          room: 'R.101',
+          dayOfWeek: 5,
+          startTime: '00:45',
+          endTime: '02:25',
+        ),
+      ];
+      final summary = StudentDriverScheduleService.buildTodaySummary(
+        midnightClass,
+        now: DateTime(2026, 12, 18, 0, 25),
+      );
+      expect(summary.totalTodayCount, 1);
+      expect(summary.nextClass?.courseName, 'Kelas Demo One-Way (FMIPA)');
+    });
   });
 }
 

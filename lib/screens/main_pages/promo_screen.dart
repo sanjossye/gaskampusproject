@@ -56,12 +56,20 @@ class _PromoScreenState extends State<PromoScreen> {
     _loadData();
   }
 
-  Future<void> _loadData({bool forceRefresh = false}) async {
+  Future<void> _loadData({bool forceRefresh = true}) async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     try {
-      final active = await VoucherService.fetchActiveVouchersOnce(
+      var active = await VoucherService.fetchActiveVouchersOnce(
         forceRefresh: forceRefresh,
       );
+      if (uid != null &&
+          (!active.any((v) => v.id == 'default_maba_50') ||
+              !active.any((v) => v.id == 'default_5'))) {
+        await VoucherService.ensureStudentDefaultVoucher();
+        active = await VoucherService.fetchActiveVouchersOnce(
+          forceRefresh: true,
+        );
+      }
       Map<String, String> claims = {};
       List<VoucherUsageRecord> usages = [];
       if (uid != null) {

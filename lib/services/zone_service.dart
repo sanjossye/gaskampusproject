@@ -69,8 +69,8 @@ const double kDefaultTier1Multiplier = 0.70;
 /// Maks selisih menit antara estimasi tiba dan jam mulai kelas driver.
 const int kDefaultMaxScheduleGapMinutes = 30;
 
-/// Maks detour (km) agar lolos tier 1.
-const double kDefaultMaxDetourKm = 1.0;
+/// Maks toleransi tambahan jarak / detour (km) agar lolos tier 1.
+const double kDefaultMaxDetourKm = 1.5;
 
 // ── Kode Fakultas & Jurusan Tetap ───────────────────────────────────────────
 
@@ -166,6 +166,9 @@ const Map<String, String> _facultyAliases = {
   'fasilkom-ti': 'FASILKOMTI',
   'fasilkom ti': 'FASILKOMTI',
   'fasilkom': 'FASILKOMTI',
+  'fasilkom-ti usu': 'FASILKOMTI',
+  'ilmu komputer': 'FASILKOMTI',
+  'teknologi informasi': 'FASILKOMTI',
   'fakultas ilmu komputer': 'FASILKOMTI',
   'fakultas ilmu komputer dan teknologi informasi': 'FASILKOMTI',
   'fakultas ilmu komputer dan teknologi informasi (fasilkom-ti)': 'FASILKOMTI',
@@ -346,6 +349,84 @@ Map<String, List<String>> get placesPerZone {
 
 // ── Pure functions ──────────────────────────────────────────────────────────
 
+/// Area jangkauan layanan GasKampus (Medan & sekitarnya) sesuai GeoJSON resmi.
+const List<LatLng> kServiceAreaPolygon = [
+  LatLng(3.723676082516775, 98.58497093286928),
+  LatLng(3.723676082516775, 98.79414134441095),
+  LatLng(3.4604966374907207, 98.79414134441095),
+  LatLng(3.4604966374907207, 98.58497093286928),
+  LatLng(3.723676082516775, 98.58497093286928),
+];
+
+/// Batas koordinat area Kampus USU (parameter One-Way berangkat vs pulang).
+const List<LatLng> kCampusBoundaryPolygon = [
+  LatLng(3.5675574415402593, 98.65318751088353),
+  LatLng(3.5675574415402593, 98.66046800964239),
+  LatLng(3.556173360038798, 98.66046800964239),
+  LatLng(3.556173360038798, 98.65318751088353),
+  LatLng(3.5675574415402593, 98.65318751088353),
+];
+
+/// Cek apakah titik berada di dalam area jangkauan layanan GasKampus.
+bool isWithinServiceArea(LatLng point) {
+  return _pointInPolygon(point, kServiceAreaPolygon);
+}
+
+/// Cek apakah titik berada di dalam polygon Kampus USU.
+bool isInsideCampusArea(LatLng point) {
+  return _pointInPolygon(point, kCampusBoundaryPolygon);
+}
+
+/// Generate nomor resi unik acak per orderan (format: `GK-XXXXXXXX`).
+String generateReceiptNumber({math.Random? random}) {
+  final rng = random ?? math.Random.secure();
+  final digits = List.generate(8, (_) => rng.nextInt(10)).join();
+  return 'GK-$digits';
+}
+
+/// Validasi transisi status perjalanan driver (urutan wajib berurutan + radius lokasi <= 500 m).
+/// Return `null` jika valid, atau pesan alasan penolakan jika tidak valid.
+String? validateDriverStatusTransition({
+  required String currentStatus,
+  required String targetStatus,
+  required double distanceToTargetMeters,
+  double maxDistanceMeters = 500.0,
+}) {
+  const allowedNext = <String, String>{
+    'onPickup': 'arrived',
+    'arrived': 'onTrip',
+    'onTrip': 'completed',
+  };
+
+  if (currentStatus == 'completed') {
+    return 'Perjalanan sudah selesai.';
+  }
+  if (currentStatus == targetStatus) {
+    return 'Status sudah berada pada tahap ini.';
+  }
+
+  final expectedNext = allowedNext[currentStatus];
+  if (expectedNext != targetStatus) {
+    final expectedLabel = switch (expectedNext) {
+      'arrived' => 'Tiba di Titik Jemput',
+      'onTrip' => 'Mulai Antar ke Tujuan',
+      'completed' => 'Selesai / Sampai Tujuan',
+      _ => 'tahap berikutnya',
+    };
+    return 'Urutan status tidak valid. Lanjutkan ke "$expectedLabel" terlebih dahulu.';
+  }
+
+  if (distanceToTargetMeters > maxDistanceMeters) {
+    final metersText = distanceToTargetMeters.round();
+    final targetLabel = (targetStatus == 'completed')
+        ? 'lokasi tujuan'
+        : 'titik jemput';
+    return 'Anda masih berjarak $metersText m dari $targetLabel (maks. ${maxDistanceMeters.round()} m). Dekati $targetLabel terlebih dahulu.';
+  }
+
+  return null;
+}
+
 /// Point-in-polygon via ray casting. Murni, tanpa I/O.
 bool _pointInPolygon(LatLng point, List<LatLng> polygon) {
   if (polygon.length < 3) return false;
@@ -445,37 +526,100 @@ String? zoneOfUser(String? fakultas, String? jurusan) {
 /// Data dispatch config — dibaca dari Firestore `config/dispatch`.
 class DispatchConfig {
   final int maxScheduleGapMinutes;
+  final int minScheduleBufferMinutes;
   final double maxDetourKm;
 
   const DispatchConfig({
     this.maxScheduleGapMinutes = kDefaultMaxScheduleGapMinutes,
+    this.minScheduleBufferMinutes = 3,
     this.maxDetourKm = kDefaultMaxDetourKm,
   });
 
   factory DispatchConfig.fromMap(Map<String, dynamic> m) => DispatchConfig(
         maxScheduleGapMinutes: (m['maxScheduleGapMinutes'] as num?)?.toInt() ?? kDefaultMaxScheduleGapMinutes,
+        minScheduleBufferMinutes: (m['minScheduleBufferMinutes'] as num?)?.toInt() ?? 3,
         maxDetourKm: (m['maxDetourKm'] as num?)?.toDouble() ?? kDefaultMaxDetourKm,
       );
+}
+
+/// Hitung jarak terpendek (km) dari sebuah titik [point] ke polyline rute jalan [routePoints].
+/// Jika titik berada tepat di jalur rute terpendek driver, hasilnya ~0.0 km.
+double pointToPolylineMinDistanceKm(LatLng point, List<LatLng> routePoints) {
+  if (routePoints.isEmpty) return double.infinity;
+  if (routePoints.length == 1) return haversineKm(point, routePoints.first);
+
+  double minKm = double.infinity;
+  for (int i = 0; i < routePoints.length - 1; i++) {
+    final a = routePoints[i];
+    final b = routePoints[i + 1];
+    final d = _pointToSegmentDistanceKm(point, a, b);
+    if (d < minKm) minKm = d;
+  }
+  return minKm;
+}
+
+double _pointToSegmentDistanceKm(LatLng p, LatLng a, LatLng b) {
+  final dx = b.longitude - a.longitude;
+  final dy = b.latitude - a.latitude;
+  if (dx == 0 && dy == 0) return haversineKm(p, a);
+  final t = (((p.longitude - a.longitude) * dx) +
+          ((p.latitude - a.latitude) * dy)) /
+      (dx * dx + dy * dy);
+  final clamped = t.clamp(0.0, 1.0);
+  final proj = LatLng(
+    a.latitude + clamped * dy,
+    a.longitude + clamped * dx,
+  );
+  return haversineKm(p, proj);
+}
+
+/// Hasil evaluasi tier lengkap beserta alasan diagnostik & jarak detour aktual.
+class TierEvaluationResult {
+  final int tier;
+  final double detourKm;
+  final String reason;
+
+  const TierEvaluationResult({
+    required this.tier,
+    required this.detourKm,
+    required this.reason,
+  });
 }
 
 /// Data jadwal sederhana yang dibutuhkan evaluateTier (supaya fungsi murni).
 class ScheduleInfo {
   final int startHour;
   final int startMinute;
+  final int? endHour;
+  final int? endMinute;
 
-  const ScheduleInfo({required this.startHour, required this.startMinute});
+  const ScheduleInfo({
+    required this.startHour,
+    required this.startMinute,
+    this.endHour,
+    this.endMinute,
+  });
 }
 
 /// Tentukan tier order. Fungsi MURNI — tanpa Firestore.
 ///
-/// Return 1 (promo searah), 2 (driver kampus biasa), atau 3 (driver umum).
-/// Syarat tier 1 (semua harus terpenuhi):
-///   1. driverRole == 'driver_kampus' && driverIsOnline
-///   2. Destination masuk zona kampus
-///   3. Driver punya zona yang sama (dari profil: facultas + jurusan)
-///   4. Selisih jam kelas ≤ config.maxScheduleGapMinutes
-///   5. Detour ≤ config.maxDetourKm (haversine)
-///   6. Estimasi tiba tidak bikin driver telat kelas
+/// Return 1 (promo One-Way searah), 2 (driver kampus biasa), atau 3 (driver umum).
+///
+/// **Mode A — One-Way Berangkat ke Kampus:**
+///   1. `driverRole == 'driver_kampus' && driverIsOnline && serviceType == 'GasRide'`
+///   2. Driver berada di LUAR polygon kampus (`!isInsideCampusArea(driverPosition)`)
+///   3. Tujuan masuk zona kampus & sama dengan zona fakultas driver
+///   4. Detour searah <= `config.maxDetourKm` (1 km)
+///   5. Ada jadwal kuliah hari ini yang belum mulai:
+///      - Jam aktivitas (>= 06:00): kapan pun sebelum kelas mulai asal tiba >= buffer aman (3 menit) sebelum kelas.
+///      - Dini hari (< 06:00): masuk jendela <= `config.maxScheduleGapMinutes` (30 menit) & tiba >= buffer aman.
+///
+/// **Mode B — One-Way Pulang dari Kampus:**
+///   1. `driverRole == 'driver_kampus' && driverIsOnline && serviceType == 'GasRide'`
+///   2. Driver berada di DALAM polygon kampus (`isInsideCampusArea(driverPosition)`)
+///   3. Penumpang jemput di dalam kampus & tujuan di luar kampus
+///   4. Jarak driver ke titik jemput <= `config.maxDetourKm` (1 km)
+///   5. Ada jadwal kuliah driver hari ini yang sudah selesai (`now >= classEnd`, gap waktu bebas)
 int evaluateTier({
   required String driverRole,
   required bool driverIsOnline,
@@ -489,54 +633,210 @@ int evaluateTier({
   required List<CampusZone> zones,
   String serviceType = 'GasRide',
   DispatchConfig config = const DispatchConfig(),
+  double? roadDetourKmOverride,
+  List<LatLng>? driverDirectRoutePoints,
+}) {
+  return evaluateTierDetail(
+    driverRole: driverRole,
+    driverIsOnline: driverIsOnline,
+    driverFacultas: driverFacultas,
+    driverJurusan: driverJurusan,
+    driverSchedulesToday: driverSchedulesToday,
+    pickup: pickup,
+    destination: destination,
+    driverPosition: driverPosition,
+    now: now,
+    zones: zones,
+    serviceType: serviceType,
+    config: config,
+    roadDetourKmOverride: roadDetourKmOverride,
+    driverDirectRoutePoints: driverDirectRoutePoints,
+  ).tier;
+}
+
+/// Sama seperti [evaluateTier], tetapi mengembalikan [TierEvaluationResult] berisi
+/// tier, jarak detour (km), dan alasan kenapa lolos/gagal One-Way.
+TierEvaluationResult evaluateTierDetail({
+  required String driverRole,
+  required bool driverIsOnline,
+  required String? driverFacultas,
+  required String? driverJurusan,
+  required List<ScheduleInfo> driverSchedulesToday,
+  required LatLng pickup,
+  required LatLng destination,
+  required LatLng driverPosition,
+  required DateTime now,
+  required List<CampusZone> zones,
+  String serviceType = 'GasRide',
+  DispatchConfig config = const DispatchConfig(),
+  double? roadDetourKmOverride,
+  List<LatLng>? driverDirectRoutePoints,
 }) {
   // Driver umum selalu tier 3
-  if (driverRole != 'driver_kampus') return 3;
-  if (!driverIsOnline) return 2;
+  if (driverRole != 'driver_kampus') {
+    return const TierEvaluationResult(
+      tier: 3,
+      detourKm: 0,
+      reason: 'Driver Umum (Tier 3)',
+    );
+  }
+  if (!driverIsOnline) {
+    return const TierEvaluationResult(
+      tier: 2,
+      detourKm: 0,
+      reason: 'Driver mahasiswa tidak online',
+    );
+  }
 
   // Tier 1 hanya berlaku untuk GasRide (motor); GasCar/lainnya tidak boleh tier 1
-  if (serviceType.trim().toLowerCase() != 'gasride') return 2;
+  if (serviceType.trim().toLowerCase() != 'gasride') {
+    return const TierEvaluationResult(
+      tier: 2,
+      detourKm: 0,
+      reason: 'One-Way hanya berlaku untuk GasRide',
+    );
+  }
+  if (driverSchedulesToday.isEmpty) {
+    return const TierEvaluationResult(
+      tier: 2,
+      detourKm: 0,
+      reason: 'Driver tidak memiliki jadwal kuliah hari ini',
+    );
+  }
 
-  // Syarat 2: destination harus dalam zona kampus
+  final driverInCampus = isInsideCampusArea(driverPosition);
+  final pickupInCampus =
+      isInsideCampusArea(pickup) || zoneOfPoint(pickup, zones) != null;
   final destZone = zoneOfPoint(destination, zones);
-  if (destZone == null) return 2;
-
-  // Syarat 3: zona driver (dari profil) harus sama dengan zona tujuan
+  final destInCampus = isInsideCampusArea(destination) || destZone != null;
   final driverZone = zoneOfUser(driverFacultas, driverJurusan);
-  if (driverZone != destZone) return 2;
 
-  // Syarat 5: detour check (haversine)
-  // detour = (driver→pickup + pickup→destination) - driver→destination
   final driverToPickup = haversineKm(driverPosition, pickup);
   final pickupToDest = haversineKm(pickup, destination);
   final driverToDest = haversineKm(driverPosition, destination);
-  final detour = (driverToPickup + pickupToDest) - driverToDest;
-  if (detour > config.maxDetourKm) return 2;
+  final haversineDetour =
+      math.max(0.0, (driverToPickup + pickupToDest) - driverToDest);
 
-  // Estimasi waktu tiba (asumsi 25 km/h motor kota)
-  final totalDistKm = driverToPickup + pickupToDest;
-  final etaMinutes = (totalDistKm / 25.0 * 60.0).ceil();
-  final etaTime = now.add(Duration(minutes: etaMinutes));
-
-  // Syarat 4 & 6: cek terhadap jadwal hari ini
-  bool anyMatch = false;
-  for (final s in driverSchedulesToday) {
-    final classStart = DateTime(now.year, now.month, now.day, s.startHour, s.startMinute);
-
-    // Selisih menit antara jam kelas dan estimasi tiba
-    final gapMinutes = classStart.difference(etaTime).inMinutes;
-
-    // Syarat 4: selisih ≤ maxScheduleGapMinutes (kelas harus di depan, bukan sudah lewat)
-    if (gapMinutes < 0 || gapMinutes > config.maxScheduleGapMinutes) continue;
-
-    // Syarat 6: estimasi tiba tidak bikin telat (tiba sebelum kelas mulai)
-    if (etaTime.isAfter(classStart)) continue;
-
-    anyMatch = true;
-    break;
+  // Bandingkan pickup terhadap polyline rute jalan terpendek driver (jika tersedia):
+  // - 0 km jika mahasiswa tepat di jalur tercepat driver (tahan gangguan putar balik OSRM 1 arah)
+  // - tetap memblokir pickup jauh/berlawanan arah karena haversineDetour ikut dicek.
+  double computeEffectiveDetour() {
+    if (roadDetourKmOverride != null) {
+      if (driverDirectRoutePoints != null && driverDirectRoutePoints.length >= 2) {
+        final distToRoute =
+            pointToPolylineMinDistanceKm(pickup, driverDirectRoutePoints);
+        final polylineBound = math.max(distToRoute, haversineDetour);
+        return math.min(roadDetourKmOverride, polylineBound);
+      }
+      return roadDetourKmOverride;
+    }
+    if (driverDirectRoutePoints != null && driverDirectRoutePoints.length >= 2) {
+      final distToRoute =
+          pointToPolylineMinDistanceKm(pickup, driverDirectRoutePoints);
+      return math.max(distToRoute, haversineDetour);
+    }
+    return haversineDetour;
   }
 
-  return anyMatch ? 1 : 2;
+  // ── Mode A: One-Way BERANGKAT ke Kampus ────────────────────────────────────
+  if (!driverInCampus && destZone != null && driverZone == destZone) {
+    final detour = computeEffectiveDetour();
+    if (detour > config.maxDetourKm) {
+      return TierEvaluationResult(
+        tier: 2,
+        detourKm: detour,
+        reason:
+            'Tambahan jarak ${detour.toStringAsFixed(2)} km melebihi toleransi ${config.maxDetourKm} km',
+      );
+    }
+    final totalDistKm = driverToPickup + pickupToDest;
+    final etaMinutes = (totalDistKm / 25.0 * 60.0).ceil();
+    final etaTime = now.add(Duration(minutes: etaMinutes));
+
+    for (final s in driverSchedulesToday) {
+      final classStart = DateTime(
+        now.year,
+        now.month,
+        now.day,
+        s.startHour,
+        s.startMinute,
+      );
+      final minutesUntilClass = classStart.difference(now).inMinutes;
+      if (minutesUntilClass < config.minScheduleBufferMinutes) continue;
+
+      // Sebelum jam 06:00 pagi (bukan jam aktivitas normal), hanya aktif dalam jendela <= 30 menit
+      if (now.hour < 6 && minutesUntilClass > config.maxScheduleGapMinutes) {
+        continue;
+      }
+
+      // Estimasi tiba tidak boleh bikin telat (minimal sisa >= buffer aman sebelum kelas)
+      final gapMinutes = classStart.difference(etaTime).inMinutes;
+      if (gapMinutes < config.minScheduleBufferMinutes) continue;
+      if (etaTime.isAfter(classStart)) continue;
+
+      return TierEvaluationResult(
+        tier: 1,
+        detourKm: detour,
+        reason:
+            'One-Way Berangkat Zona $destZone (tambahan jarak ${detour.toStringAsFixed(2)} km)',
+      );
+    }
+    return TierEvaluationResult(
+      tier: 2,
+      detourKm: detour,
+      reason: now.hour < 6
+          ? 'Di luar jam aktivitas (< 06:00) dan tidak ada kelas dalam 30 menit ke depan'
+          : 'Tidak ada jadwal kelas yang belum dimulai hari ini (atau waktu terlalu mepet < 3 menit)',
+    );
+  }
+
+  // ── Mode B: One-Way PULANG dari Kampus ─────────────────────────────────────
+  final pulangDetour = roadDetourKmOverride ?? driverToPickup;
+  if (driverInCampus && pickupInCampus && !destInCampus) {
+    if (pulangDetour > config.maxDetourKm) {
+      return TierEvaluationResult(
+        tier: 2,
+        detourKm: pulangDetour,
+        reason:
+            'Jarak jemput pulang ${pulangDetour.toStringAsFixed(2)} km melebihi toleransi ${config.maxDetourKm} km',
+      );
+    }
+    for (final s in driverSchedulesToday) {
+      final classStart = DateTime(
+        now.year,
+        now.month,
+        now.day,
+        s.startHour,
+        s.startMinute,
+      );
+      final classEnd = (s.endHour != null && s.endMinute != null)
+          ? DateTime(now.year, now.month, now.day, s.endHour!, s.endMinute!)
+          : classStart.add(const Duration(minutes: 100));
+
+      // Setelah kelas selesai (walau ada gap waktu tetap dianggap pulang dari kampus)
+      if (!now.isBefore(classEnd)) {
+        return TierEvaluationResult(
+          tier: 1,
+          detourKm: pulangDetour,
+          reason:
+              'One-Way Pulang dari Kampus (jarak jemput ${pulangDetour.toStringAsFixed(2)} km)',
+        );
+      }
+    }
+    return TierEvaluationResult(
+      tier: 2,
+      detourKm: pulangDetour,
+      reason: 'Kelas driver hari ini belum selesai untuk One-Way Pulang',
+    );
+  }
+
+  return TierEvaluationResult(
+    tier: 2,
+    detourKm: haversineDetour,
+    reason: driverInCampus
+        ? 'Driver sudah di dalam kampus (hanya berlaku One-Way Pulang ke luar kampus)'
+        : 'Tujuan (${destZone ?? 'luar kampus'}) tidak sama dengan zona fakultas driver (${driverZone ?? '-'})',
+  );
 }
 
 /// Konversi array koordinat GeoJSON `[[lng, lat], ...]` ke `List<LatLng>` (`LatLng(lat, lng)`).
@@ -563,16 +863,26 @@ class ZoneService {
     try {
       final snap = await FirebaseFirestore.instance.collection('zones').get();
       if (snap.docs.isNotEmpty) {
-        _cache = snap.docs
+        final loaded = snap.docs
             .map((d) => CampusZone.fromMap(d.data(), d.id))
             .where((z) => z.polygon.length >= 3)
             .toList();
-        // Urutkan A → F
-        _cache!.sort((a, b) => a.id.compareTo(b.id));
+        if (loaded.isNotEmpty) {
+          // Urutkan A → F
+          loaded.sort((a, b) => a.id.compareTo(b.id));
+          _cache = loaded;
+          return _cache!;
+        }
+      }
+    } catch (_) {}
+    // Fallback ke asset GeoJSON lokal jika koleksi Firestore `zones` belum di-seed
+    try {
+      final assetZones = await parseGeoJsonAsset();
+      if (assetZones.isNotEmpty) {
+        _cache = assetZones;
         return _cache!;
       }
     } catch (_) {}
-    // Fallback: kosong (seed belum dijalankan)
     return [];
   }
 

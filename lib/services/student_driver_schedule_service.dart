@@ -126,19 +126,22 @@ class StudentDriverScheduleService {
     final first = sorted.first;
     final firstStart = parseMinutes(first.startTime);
     final beforeEnd = firstStart - 15;
-    final beforeStart = (firstStart - 90).clamp(6 * 60 + 30, beforeEnd);
-    if (beforeEnd - beforeStart >= 25) {
-      windows.add(
-        RecommendedRideWindow(
-          startTime: formatMinutes(beforeStart),
-          endTime: formatMinutes(beforeEnd),
-          title: 'One-Way Berangkat (${first.courseName})',
-          subtitle:
-              'Ambil penumpang searah menuju kampus sebelum kelas pukul ${first.startTime}.',
-          isOneWay: true,
-          isActiveNow: isInWindow(beforeStart, beforeEnd),
-        ),
-      );
+    final int minStart = firstStart >= 6 * 60 + 30 ? 6 * 60 + 30 : 0;
+    if (beforeEnd > minStart) {
+      final beforeStart = (firstStart - 90).clamp(minStart, beforeEnd);
+      if (beforeEnd - beforeStart >= 25) {
+        windows.add(
+          RecommendedRideWindow(
+            startTime: formatMinutes(beforeStart),
+            endTime: formatMinutes(beforeEnd),
+            title: 'One-Way Berangkat (${first.courseName})',
+            subtitle:
+                'Ambil penumpang searah menuju kampus sebelum kelas pukul ${first.startTime}.',
+            isOneWay: true,
+            isActiveNow: isInWindow(beforeStart, beforeEnd),
+          ),
+        );
+      }
     }
 
     // 2. Slot Jam Kosong Antar Kelas (minimal 45 menit jeda aman)
@@ -258,7 +261,7 @@ class StudentDriverScheduleService {
             if (cmp != 0) return cmp;
             return a.startTime.compareTo(b.startTime);
           });
-        StudentScheduleStore.setSchedules(list);
+        StudentScheduleStore.setSchedules(list, ownerUid: uid);
         return list;
       }
 
@@ -284,11 +287,12 @@ class StudentDriverScheduleService {
             if (cmp != 0) return cmp;
             return a.startTime.compareTo(b.startTime);
           });
-          StudentScheduleStore.setSchedules(parsed);
+          StudentScheduleStore.setSchedules(parsed, ownerUid: uid);
           return parsed;
         }
       } catch (_) {}
 
+      StudentScheduleStore.setSchedules(const [], ownerUid: uid);
       return const <CourseScheduleItem>[];
     });
   }
@@ -309,6 +313,7 @@ class StudentDriverScheduleService {
         startTime: item.startTime,
         endTime: item.endTime,
       ),
+      ownerUid: uid,
     );
   }
 
@@ -322,7 +327,7 @@ class StudentDriverScheduleService {
           .doc(scheduleId)
           .delete();
     }
-    StudentScheduleStore.removeSchedule(scheduleId);
+    StudentScheduleStore.removeSchedule(scheduleId, ownerUid: uid);
   }
 }
 

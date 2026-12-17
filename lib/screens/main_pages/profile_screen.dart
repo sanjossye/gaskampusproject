@@ -6,6 +6,7 @@ import '../../services/rating_service.dart';
 import '../../services/voucher_service.dart';
 import '../../widgets/app_popup_dialog.dart';
 import '../../widgets/gas_faces.dart';
+import 'package:gas_kampusapp/services/auth_services.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import '../login_screen.dart';
 import '../wallet_screen.dart';
@@ -1229,7 +1230,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               isDanger: true,
             );
             if (!confirmed || !context.mounted) return;
-            await FirebaseAuth.instance.signOut();
+            await AuthService().logout();
             if (!context.mounted) return;
             Navigator.pushAndRemoveUntil(
               context,

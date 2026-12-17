@@ -163,18 +163,33 @@ class VoucherService {
     );
   }
 
-  /// Default voucher sampel awal (hanya dipakai jika Admin menekan seed saat kosong)
+  /// Default voucher sampel awal (otomatis di-seed saat aplikasi berjalan)
   static List<VoucherModel> get defaultVouchers => [
     VoucherModel(
-      id: 'default_1',
-      code: 'MABAGAS',
+      id: 'default_maba_50',
+      code: 'MABA50',
       title: 'Diskon Mahasiswa Baru 50%',
-      description: 'Min. order Rp10rb untuk semua rute antar kampus',
+      description: 'Min. order Rp5rb untuk semua rute antar kampus (maks. Rp5.000)',
       category: 'ANTAR',
       discountType: 'percent',
       discountValue: 50,
       maxDiscount: 5000,
-      minOrder: 10000,
+      minOrder: 5000,
+      validUntilText: 'Hingga 31 Des 2026',
+      quota: 200,
+      usedCount: 0,
+      createdAt: DateTime(2026, 12, 31, 23, 59),
+    ),
+    VoucherModel(
+      id: 'default_1',
+      code: 'MABAGAS',
+      title: 'Diskon Mahasiswa Baru 50%',
+      description: 'Min. order Rp5rb untuk semua rute antar kampus',
+      category: 'ANTAR',
+      discountType: 'percent',
+      discountValue: 50,
+      maxDiscount: 5000,
+      minOrder: 5000,
       validUntilText: 'Hingga 31 Des 2026',
       quota: 200,
       usedCount: 0,
@@ -220,6 +235,20 @@ class VoucherService {
       minOrder: 10000,
       validUntilText: 'Hingga 31 Des 2026',
       quota: 80,
+      usedCount: 0,
+      createdAt: DateTime.now(),
+    ),
+    VoucherModel(
+      id: 'default_5',
+      code: 'GASRIDE3K',
+      title: 'Potongan Langsung GasRide Rp3.000',
+      description: 'Tanpa min. order untuk semua rute antar kampus USU',
+      category: 'ANTAR',
+      discountType: 'fixed',
+      discountValue: 3000,
+      minOrder: 0,
+      validUntilText: 'Hingga 31 Des 2026',
+      quota: 250,
       usedCount: 0,
       createdAt: DateTime.now(),
     ),
@@ -308,20 +337,65 @@ class VoucherService {
     invalidateCache();
   }
 
-  /// Inisialisasi awal voucher default ke Firestore jika koleksi benar-benar kosong
-  static Future<void> seedDefaultVouchersIfEmpty() async {
+  /// Pastikan voucher default **Diskon Mahasiswa Baru 50% (`MABA50` / `default_maba_50`)**
+  /// selalu tersedia, aktif, tidak kedaluwarsa, dan kuotanya masih tersisa di Firestore
+  /// (serta seed voucher default lain jika belum ada).
+  static Future<bool> ensureStudentDefaultVoucher() async {
     try {
-      final snap = await _vouchersCol.limit(1).get();
-      if (snap.docs.isEmpty) {
-        final batch = _firestore.batch();
-        for (final v in defaultVouchers) {
-          final ref = _vouchersCol.doc(v.id);
+      bool changed = false;
+      final batch = _firestore.batch();
+      for (final v in defaultVouchers) {
+        final ref = _vouchersCol.doc(v.id);
+        final snap = await ref.get();
+        if (!snap.exists) {
           batch.set(ref, v.toMap(), SetOptions(merge: true));
+          changed = true;
+        } else if (v.id == 'default_maba_50' || v.id == 'default_1') {
+          final data = snap.data() ?? {};
+          final existing = VoucherModel.fromMap(data, snap.id);
+          final usable = isVoucherUsable(existing);
+          final minQuota = existing.usedCount + 50;
+          final targetQuota = v.quota > minQuota ? v.quota : minQuota;
+          if (!usable ||
+              existing.minOrder != v.minOrder ||
+              existing.validUntil != null ||
+              existing.discountValue != v.discountValue) {
+            batch.set(
+              ref,
+              {
+                'code': v.code,
+                'title': v.title,
+                'description': v.description,
+                'category': v.category,
+                'discountType': v.discountType,
+                'discountValue': v.discountValue,
+                'maxDiscount': v.maxDiscount,
+                'minOrder': v.minOrder,
+                'validUntilText': v.validUntilText,
+                'validUntil': null,
+                'isActive': true,
+                'quota': targetQuota,
+                'updatedAt': DateTime.now().toIso8601String(),
+              },
+              SetOptions(merge: true),
+            );
+            changed = true;
+          }
         }
+      }
+      if (changed) {
         await batch.commit();
         invalidateCache();
       }
-    } catch (_) {}
+      return changed;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Inisialisasi awal voucher default ke Firestore jika koleksi benar-benar kosong
+  static Future<void> seedDefaultVouchersIfEmpty() async {
+    await ensureStudentDefaultVoucher();
   }
 
   // ─── Per-User Klaim, Voucher Saya, & Riwayat Penghematan Nyata ─────────────
@@ -371,6 +445,7 @@ class VoucherService {
   }
 
   /// Klaim voucher dari halaman Promo Menarik → masuk ke `Voucher Saya` di Firestore.
+  /// Dijaga transaksi atomik: 1 voucher hanya bisa diklaim 1× per akun (tidak bisa klaim ulang).
   static Future<void> claimVoucher({
     required String uid,
     required VoucherModel voucher,
@@ -378,14 +453,21 @@ class VoucherService {
     if (!isVoucherUsable(voucher)) {
       throw Exception('Voucher tidak lagi aktif atau kuotanya sudah habis.');
     }
-    await _claimedCol(uid).doc(voucher.id).set({
-      'voucherId': voucher.id,
-      'code': voucher.code,
-      'title': voucher.title,
-      'category': voucher.category,
-      'status': 'claimed',
-      'claimedAt': DateTime.now().toIso8601String(),
-    }, SetOptions(merge: true));
+    final claimRef = _claimedCol(uid).doc(voucher.id);
+    await _firestore.runTransaction<void>((tx) async {
+      final existing = await tx.get(claimRef);
+      if (existing.exists) {
+        throw Exception('Voucher ini sudah pernah kamu klaim sebelumnya.');
+      }
+      tx.set(claimRef, {
+        'voucherId': voucher.id,
+        'code': voucher.code,
+        'title': voucher.title,
+        'category': voucher.category,
+        'status': 'claimed',
+        'claimedAt': DateTime.now().toIso8601String(),
+      });
+    });
   }
 
   /// Catat pemakaian voucher nyata saat transaksi dibuat:

@@ -930,7 +930,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
             });
           }
         });
-        StudentScheduleStore.setSchedules(localScheduleItems);
+        StudentScheduleStore.setSchedules(
+          localScheduleItems,
+          ownerUid: user.uid,
+        );
 
         try {
           final batch = FirebaseFirestore.instance.batch();
