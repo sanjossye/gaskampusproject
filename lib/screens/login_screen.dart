@@ -1,7 +1,6 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../services/auth_services.dart';
-import '../services/seed_services.dart';
+import '../widgets/app_popup_dialog.dart';
 import 'register_screen.dart';
 import 'main_pages/home_screen.dart';
 import 'driver_pages/home/driver_home_screen.dart';
@@ -84,11 +83,11 @@ class _LoginScreenState extends State<LoginScreen> {
                         const SizedBox(height: 32),
 
                         // Login Form
-                        _buildLabel('NIM / Username / No. Telepon', textPrimary),
+                        _buildLabel('NIM / NIK / Username / No. Telepon', textPrimary),
                         const SizedBox(height: 8),
                         _buildInputField(
                           controller: _usernameController,
-                          hintText: 'Contoh: 12345678',
+                          hintText: 'Contoh: 241402011 atau 08123456789',
                           inputBg: inputBg,
                           borderColor: borderColor,
                           textPrimary: textPrimary,
@@ -110,7 +109,15 @@ class _LoginScreenState extends State<LoginScreen> {
                         Align(
                           alignment: Alignment.centerRight,
                           child: TextButton(
-                            onPressed: () {},
+                            onPressed: () {
+                              AppPopupDialog.showInfo(
+                                context,
+                                title: 'Bantuan Lupa Password',
+                                message:
+                                    'Untuk reset kata sandi akun GasKampus USU, silakan hubungi Admin Kampus atau gunakan email terdaftar pada Pusat Bantuan Kampus.',
+                                icon: Icons.lock_reset_rounded,
+                              );
+                            },
                             child: const Text(
                               'Lupa Password?',
                               style: TextStyle(
@@ -126,9 +133,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
                         // Primary Action
                         _buildPrimaryButton(),
-
-                        // Tombol isi data dummy — hanya muncul saat mode debug
-                        if (kDebugMode) _buildSeedButton(),
 
                         const SizedBox(height: 32),
 
@@ -333,64 +337,22 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  Future<void> _handleSeed() async {
-    setState(() => _loading = true);
-    try {
-      final log = await SeedService().seedDemoAccounts(); // includes seedZones()
-      debugPrint(log.join('\n'));
-      _showSnack(
-        'Data dummy siap.\n'
-        'Mahasiswa: mahasiswa, mahasiswa2, mahasiswa3\n'
-        'Driver: driverm, driverm2, driveru, driveru2\n'
-        'Merchant: merchant, merchant2\n'
-        'Admin: admin | Pass: ${SeedService.demoPassword}\n'
-        '6 zona USU (A–F) & toko makanan ditulis ke Firestore.',
-        Colors.green,
-      );
-    } catch (e) {
-      _showSnack('Seed gagal: ${AuthService.readableError(e)}', Colors.red);
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _handleRelativeScheduleSeed() async {
-    setState(() => _loading = true);
-    try {
-      final msg = await SeedService().seedRelativeDemoSchedule();
-      _showSnack(msg, Colors.green);
-    } catch (e) {
-      _showSnack('Gagal set jadwal relatif: ${AuthService.readableError(e)}', Colors.red);
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
   void _showSnack(String msg, Color color) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: color),
-    );
-  }
-
-  Widget _buildSeedButton() {
-    return Column(
-      children: [
-        Center(
-          child: TextButton.icon(
-            onPressed: _loading ? null : _handleSeed,
-            icon: const Icon(Icons.dataset_outlined, size: 18),
-            label: const Text('[DEV] Isi Data Dummy ke Firebase'),
-          ),
-        ),
-        Center(
-          child: TextButton.icon(
-            onPressed: _loading ? null : _handleRelativeScheduleSeed,
-            icon: const Icon(Icons.schedule_outlined, size: 18),
-            label: const Text('[DEV] Jadwal demo: kelas 20 menit lagi'),
-          ),
-        ),
-      ],
+    final bool isError = color == Colors.red || color == Colors.redAccent;
+    final bool isSuccess = color == Colors.green;
+    AppPopupDialog.showInfo(
+      context,
+      title: isError
+          ? 'Gagal Masuk'
+          : (isSuccess ? 'Berhasil' : 'Informasi'),
+      message: msg,
+      icon: isError
+          ? Icons.error_outline_rounded
+          : (isSuccess
+              ? Icons.check_circle_outline_rounded
+              : Icons.info_outline_rounded),
+      accentColor: color,
     );
   }
 

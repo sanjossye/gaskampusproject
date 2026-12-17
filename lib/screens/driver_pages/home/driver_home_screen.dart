@@ -7,12 +7,14 @@ import 'package:latlong2/latlong.dart';
 import '../orders/driver_orders_screen.dart';
 import '../jadwal/driver_jadwal_screen.dart';
 import '../profile/driver_profile_screen.dart';
+import '../../main_pages/jadwal_kuliah_screen.dart';
 import '../../notifications_screen.dart';
 import '../../wallet_screen.dart';
 import '../../../models/user_model.dart';
 import '../../../services/map_route_service.dart';
 import '../../../services/notification_service.dart';
 import '../../../services/ride_dispatch_service.dart';
+import '../../../services/student_driver_schedule_service.dart';
 import '../../../services/wallet_service.dart';
 import '../../../services/zone_service.dart';
 import '../../../widgets/driver_food_orders_section.dart';
@@ -48,9 +50,17 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   String _verificationStatus = 'pending';
   String _verificationNote = '';
   bool _profileLoaded = false;
+  bool _didInitialPresenceSync = false;
+  bool _isUpdatingOnline = false;
+  DateTime? _onlineToggleLockUntil;
+  String? _boundDriverUid;
+  String _driverAddress = '';
 
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
+  Stream<List<CourseScheduleItem>>? _schedulesStream;
+  Future<QuerySnapshot<Map<String, dynamic>>>? _leaderboardFuture;
+  Stream<int>? _unreadNotifStream;
   Timer? _presenceTimer;
 
   bool get _canTakeOrders =>
@@ -64,12 +74,31 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _boundDriverUid = FirebaseAuth.instance.currentUser?.uid;
+    if (_boundDriverUid != null) {
+      _schedulesStream =
+          StudentDriverScheduleService.streamUserSchedules(_boundDriverUid!)
+              .asBroadcastStream();
+      _unreadNotifStream = NotificationService.streamUnreadCount(
+        _boundDriverUid!,
+      ).asBroadcastStream();
+    }
     _listenDriverProfile();
     _initDeviceGps();
     _presenceTimer = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) => _syncPresence(),
+      const Duration(seconds: 60),
+      (_) {
+        if (_effectiveOnline) _syncPresence(force: true);
+      },
     );
+  }
+
+  Future<QuerySnapshot<Map<String, dynamic>>> _loadLeaderboardOnce() {
+    return FirebaseFirestore.instance
+        .collection('users')
+        .where('role', isEqualTo: 'driver_kampus')
+        .limit(30)
+        .get();
   }
 
   void _listenDriverProfile() {
@@ -118,13 +147,22 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         _isActive = active;
         _verificationStatus = status;
         _verificationNote = note;
+        final isLocked = _isUpdatingOnline ||
+            (_onlineToggleLockUntil != null &&
+                DateTime.now().isBefore(_onlineToggleLockUntil!));
         if (!canDrive) {
           _isWorking = false;
-        } else if (data['isOnline'] is bool) {
+        } else if (!isLocked && data['isOnline'] is bool) {
           _isWorking = data['isOnline'] as bool;
         }
       });
-      _syncPresence();
+      if (!_didInitialPresenceSync) {
+        _didInitialPresenceSync = true;
+        _syncPresence(force: true);
+      } else if (!canDrive && data['isOnline'] == true) {
+        // Hanya paksa offline sekali jika Firestore masih menandai online saat belum disetujui
+        _syncPresence(force: true);
+      }
     });
 
     _walletSub = FirebaseFirestore.instance
@@ -140,19 +178,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     });
   }
 
-  Future<void> _syncPresence() async {
+  Future<void> _syncPresence({bool force = false}) async {
     if (!_profileLoaded) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || (_boundDriverUid != null && uid != _boundDriverUid)) {
+      return;
+    }
     await _dispatch.syncDriverPresence(
+      driverUid: _boundDriverUid,
       isOnline: _effectiveOnline,
       canTakeOrders: _canTakeOrders,
       position: _driverGps,
-      role: 'driver_kampus',
-      name: _driverName,
-      vehicleBrand: _vehicleBrand,
-      vehiclePlate: _vehiclePlate,
+      force: force,
     );
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null && _activeOrderId != null && _activeOrderId!.isNotEmpty) {
+    if (_activeOrderId != null && _activeOrderId!.isNotEmpty) {
       await MapRouteService.syncDriverLocation(
         driverId: uid,
         position: _driverGps,
@@ -166,17 +205,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       _showApprovalRequiredDialog();
       return;
     }
-    setState(() => _isWorking = val);
-    await _syncPresence();
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
-      try {
-        await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-          'isOnline': val,
-          'lastSeenAt': DateTime.now().toIso8601String(),
-          'updatedAt': DateTime.now().toIso8601String(),
-        }, SetOptions(merge: true));
-      } catch (_) {}
+    if (_isUpdatingOnline) return;
+    setState(() {
+      _isUpdatingOnline = true;
+      _isWorking = val;
+      // Kunci pembacaan ulang snapshot selama 5 detik agar pantulan data lama
+      // dari Firestore tidak membuat tombol status mati-hidup-mati-hidup.
+      _onlineToggleLockUntil = DateTime.now().add(const Duration(seconds: 5));
+    });
+    try {
+      await _syncPresence(force: true);
+    } finally {
+      if (mounted) {
+        setState(() => _isUpdatingOnline = false);
+      }
     }
   }
 
@@ -252,14 +294,22 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final gps = await MapRouteService.getCurrentDriverPosition();
     if (!mounted) return;
     setState(() => _driverGps = gps.position);
-    _syncPresence();
+    if (_profileLoaded && _effectiveOnline) {
+      _syncPresence();
+    }
+    try {
+      final addr = await MapRouteService.reverseGeocodePosition(gps.position);
+      if (mounted && addr.trim().isNotEmpty) {
+        setState(() => _driverAddress = addr.trim());
+      }
+    } catch (_) {}
 
     _gpsSub = MapRouteService.watchDriverPosition().listen((liveGps) {
       if (!mounted) return;
       final moved =
           MapRouteService.distanceInMeters(_driverGps, liveGps.position);
       setState(() => _driverGps = liveGps.position);
-      if (moved > 25) {
+      if (_effectiveOnline && moved > 40) {
         _syncPresence();
       }
     });
@@ -272,12 +322,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     _walletSub?.cancel();
     _gpsSub?.cancel();
     _dispatch.syncDriverPresence(
+      driverUid: _boundDriverUid,
       isOnline: false,
       position: _driverGps,
-      role: 'driver_kampus',
-      name: _driverName,
-      vehicleBrand: _vehicleBrand,
-      vehiclePlate: _vehiclePlate,
     );
     super.dispose();
   }
@@ -482,8 +529,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                         children: [
                           Icon(Icons.location_on, size: 14, color: textColorSecondary),
                           const SizedBox(width: 4),
-                          Text(_facultyLabel,
-                              style: TextStyle(color: textColorSecondary, fontSize: 12)),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 195),
+                            child: Text(
+                              _driverAddress.isNotEmpty
+                                  ? '$_facultyLabel · $_driverAddress'
+                                  : _facultyLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: textColorSecondary,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ],
@@ -496,6 +555,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     onTap: () {
                       setState(() {
                         _isLeaderboardExpanded = !_isLeaderboardExpanded;
+                        if (_isLeaderboardExpanded &&
+                            _leaderboardFuture == null) {
+                          _leaderboardFuture = _loadLeaderboardOnce();
+                        }
                       });
                     },
                     child: Container(
@@ -513,11 +576,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   ),
                   const SizedBox(width: 8),
                   StreamBuilder<int>(
-                    stream: FirebaseAuth.instance.currentUser?.uid != null
-                        ? NotificationService.streamUnreadCount(
-                            FirebaseAuth.instance.currentUser!.uid,
-                          )
-                        : const Stream<int>.empty(),
+                    stream: _unreadNotifStream ?? const Stream<int>.empty(),
                     builder: (context, notifSnap) {
                       final unread = notifSnap.data ?? 0;
                       return GestureDetector(
@@ -786,6 +845,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
         child: Container(
+          width: double.infinity,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: const Color(0xFF1A1A1A),
@@ -809,50 +869,55 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   color: Colors.white.withOpacity(0.05),
                 ),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'SALDO DOMPET GASPAY',
-                    style: TextStyle(
-                      color: Colors.grey,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 1.5,
+              SizedBox(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    const Text(
+                      'SALDO DOMPET GASPAY',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.grey,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.5,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
-                      children: [
-                        const Text(
-                          'Rp',
-                          style: TextStyle(
-                            color: Colors.grey,
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
+                    const SizedBox(height: 8),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.center,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          const Text(
+                            'Rp',
+                            style: TextStyle(
+                              color: Colors.grey,
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          WalletService.formatRupiah(_walletBalance),
-                          style: const TextStyle(
-                            color: kPrimary,
-                            fontSize: 32,
-                            fontWeight: FontWeight.w900,
+                          const SizedBox(width: 4),
+                          Text(
+                            WalletService.formatRupiah(_walletBalance),
+                            style: const TextStyle(
+                              color: kPrimary,
+                              fontSize: 32,
+                              fontWeight: FontWeight.w900,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                    const SizedBox(height: 16),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -908,9 +973,35 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                           ],
                         ),
                       ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: kPrimary.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.school_rounded, color: kPrimary, size: 13),
+                            SizedBox(width: 4),
+                            Text(
+                              'Komisi 10% (90% Bersih)',
+                              style: TextStyle(
+                                color: kPrimary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ],
+              ),
               ),
             ],
           ),
@@ -921,86 +1012,251 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
   Widget _buildScheduleCard(bool isDark) {
     final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
-    final borderColor = isDark ? const Color(0xFF334110) : const Color(0xFFE2E8F0);
+    final borderColor =
+        isDark ? const Color(0xFF334110) : const Color(0xFFE2E8F0);
     final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final textSecondary =
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: StreamBuilder<List<CourseScheduleItem>>(
+        stream: _schedulesStream ?? const Stream.empty(),
+        builder: (context, snapshot) {
+          final allSchedules = snapshot.data ?? StudentScheduleStore.items;
+          final summary =
+              StudentDriverScheduleService.buildTodaySummary(allSchedules);
+          final highlightedClass = summary.ongoingClass ?? summary.nextClass;
+          final activeWindow = summary.activeWindow ??
+              (summary.recommendedWindows.isNotEmpty
+                  ? summary.recommendedWindows.first
+                  : null);
+
+          String badgeTop = 'BEBAS';
+          String badgeTime = 'TODAY';
+          String headline = summary.totalTodayCount == 0
+              ? 'Tidak ada kelas hari ini'
+              : 'Semua kelas hari ini selesai';
+          String subLeft = allSchedules.isEmpty
+              ? 'Belum ada jadwal tersimpan'
+              : '${summary.totalTodayCount} kelas hari ini';
+          String subRight = 'Waktu fleksibel narik';
+          Color rightColor = const Color(0xFF16A34A);
+
+          if (summary.ongoingClass != null) {
+            final c = summary.ongoingClass!;
+            badgeTop = 'LIVE';
+            badgeTime = c.startTime;
+            headline = c.courseName;
+            subLeft = c.locationLabel;
+            subRight = 'Sedang berlangsung (${c.endTime})';
+            rightColor = const Color(0xFF16A34A);
+          } else if (summary.nextClass != null) {
+            final c = summary.nextClass!;
+            final mins = summary.minutesUntilNext ?? 0;
+            badgeTop = 'NEXT';
+            badgeTime = c.startTime;
+            headline = c.courseName;
+            subLeft = c.locationLabel;
+            subRight = mins >= 60
+                ? 'Mulai ${mins ~/ 60}j ${mins % 60}m lagi'
+                : 'Mulai dlm ${mins}m';
+            rightColor = mins <= 60 ? Colors.orange : textSecondary;
+          }
+
+          return Column(
             children: [
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Icon(Icons.auto_stories, color: kPrimary, size: 20),
-                  const SizedBox(width: 8),
-                  Text('Jadwal Kuliah Hari Ini',
-                      style: TextStyle(color: textColorPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: borderColor),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF334155) : kBackgroundLight,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
+                  Row(
                     children: [
-                      const Text('NEXT', style: TextStyle(color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold)),
-                      Text('10:00',
-                          style: TextStyle(color: textColorPrimary, fontSize: 18, fontWeight: FontWeight.w900)),
+                      const Icon(Icons.auto_stories, color: kPrimary, size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Jadwal Kuliah & One-Way Hari Ini',
+                        style: TextStyle(
+                          color: textColorPrimary,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
                     ],
                   ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
+                  GestureDetector(
+                    onTap: () => setState(() => _navIndex = 2),
+                    child: Text(
+                      'Kelola',
+                      style: TextStyle(
+                        color: isDark ? kPrimary : const Color(0xFF65A30D),
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              InkWell(
+                onTap: () => setState(() => _navIndex = 2),
+                borderRadius: BorderRadius.circular(18),
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: borderColor),
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Kalkulus II',
-                          style: TextStyle(color: textColorPrimary, fontSize: 14, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 4),
                       Row(
                         children: [
-                          Row(
-                            children: const [
-                              Icon(Icons.apartment, size: 14, color: Colors.grey),
-                              SizedBox(width: 4),
-                              Text('Gedung C, R.302', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                            ],
-                          ),
-                          const SizedBox(width: 12),
-                          Row(
-                            children: const [
-                              Icon(Icons.timer, size: 14, color: Colors.orange),
-                              SizedBox(width: 4),
-                              Text('Mulai dlm 45m',
+                          Container(
+                            width: 66,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: highlightedClass != null
+                                  ? (isDark
+                                        ? const Color(0xFF334155)
+                                        : kBackgroundLight)
+                                  : kPrimary.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Column(
+                              children: [
+                                Text(
+                                  badgeTop,
                                   style: TextStyle(
-                                      color: Colors.orange, fontSize: 12, fontWeight: FontWeight.w500)),
-                            ],
+                                    color: highlightedClass != null
+                                        ? Colors.grey
+                                        : const Color(0xFF3F6212),
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    badgeTime,
+                                    style: TextStyle(
+                                      color: textColorPrimary,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  headline,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: textColorPrimary,
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  subLeft,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: textSecondary,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.timer_outlined,
+                                      size: 13.5,
+                                      color: rightColor,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        subRight,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: rightColor,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            color: textSecondary,
                           ),
                         ],
-                      )
+                      ),
+                      if (activeWindow != null) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: kPrimary.withValues(
+                              alpha: isDark ? 0.14 : 0.22,
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.bolt_rounded,
+                                size: 15,
+                                color: Color(0xFF4D7C0F),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Rekomendasi narik: ${activeWindow.startTime}–${activeWindow.endTime} · ${activeWindow.title}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: isDark
+                                        ? kPrimary
+                                        : const Color(0xFF1A2E05),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
                   ),
-                )
-              ],
-            ),
-          )
-        ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1019,6 +1275,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           stream: FirebaseFirestore.instance
               .collection('orders')
               .where('status', whereIn: ['searching', 'pending'])
+              .limit(25)
               .snapshots(),
           builder: (context, snap) {
             final waitingDocs = snap.data?.docs ?? [];
@@ -1064,7 +1321,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                           Icon(Icons.radar_rounded, color: kPrimary, size: 22),
                           SizedBox(width: 8),
                           Text(
-                            'Peta Radar Kampus USU',
+                            'Peta Area Ramai Kampus USU',
                             style: TextStyle(
                               fontSize: 17,
                               fontWeight: FontWeight.bold,
@@ -1135,11 +1392,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             ),
           ],
         ),
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: FirebaseFirestore.instance
-              .collection('users')
-              .where('role', isEqualTo: 'driver_kampus')
-              .snapshots(),
+        child: FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          future: _leaderboardFuture,
           builder: (context, snapshot) {
             final docs = snapshot.data?.docs ?? [];
             final ranked = docs.map((d) {
@@ -1174,12 +1428,24 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                       size: 16,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Leaderboard Driver Mahasiswa (Real-Time)',
-                      style: TextStyle(
-                        color: textColorPrimary,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
+                    Expanded(
+                      child: Text(
+                        'Leaderboard Driver Mahasiswa',
+                        style: TextStyle(
+                          color: textColorPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(99),
+                      onTap: () => setState(
+                        () => _leaderboardFuture = _loadLeaderboardOnce(),
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(Icons.refresh_rounded, size: 16),
                       ),
                     ),
                   ],

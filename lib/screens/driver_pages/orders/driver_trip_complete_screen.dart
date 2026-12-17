@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'driver_receipt_screen.dart';
+import '../../../widgets/app_popup_dialog.dart';
 
 const Color kGojekGreen = Color(0xFF68CD5C);
 const Color kGojekNeon = Color(0xFFC1F637);
@@ -384,26 +385,25 @@ class _DriverTripCompleteScreenState extends State<DriverTripCompleteScreen>
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton(
-                      onPressed: () {
+                      onPressed: () async {
                         if (_rating == 0) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Mohon berikan rating terlebih dahulu untuk menyelesaikan perjalanan.',
-                              ),
-                              duration: Duration(seconds: 2),
-                            ),
+                          await AppPopupDialog.showWarning(
+                            context,
+                            title: 'Rating Belum Dipilih',
+                            message:
+                                'Mohon berikan rating bintang terlebih dahulu untuk menyelesaikan perjalanan.',
                           );
                           return;
                         }
 
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Terima kasih atas rating $_rating bintangnya!',
-                            ),
-                          ),
+                        await AppPopupDialog.showSuccess(
+                          context,
+                          title: 'Penilaian Terkirim',
+                          message:
+                              'Terima kasih atas rating $_rating bintang yang Anda berikan!',
+                          buttonText: 'Lihat Struk',
                         );
+                        if (!context.mounted) return;
 
                         Navigator.push(
                           context,

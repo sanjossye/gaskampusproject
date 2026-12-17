@@ -6,9 +6,11 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
 import '../../models/user_model.dart';
+import '../../models/voucher_model.dart';
 import '../../services/map_route_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/ride_dispatch_service.dart';
+import '../../services/voucher_service.dart';
 import '../../widgets/gas_faces.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import '../wallet_screen.dart';
@@ -71,6 +73,9 @@ class _HomeScreenState extends State<HomeScreen>
   /// Tujuan yang dipilih otomatis (mis. dari Jadwal Kuliah atau Radar).
   String? _presetDestination;
 
+  /// Voucher yang dipilih dari Tab "Voucher Saya" agar otomatis terpasang di layanan Antar.
+  VoucherModel? _presetVoucher;
+
   late final AnimationController _fadeCtrl;
   late final Animation<double> _fadeAnim;
   late final AnimationController _gpsPulseCtrl;
@@ -80,8 +85,12 @@ class _HomeScreenState extends State<HomeScreen>
   String _userPhotoUrl = '';
   int _walletBalance = 0;
   int _coinBalance = 0;
+  StreamSubscription<User?>? _authSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
+  String? _attachedUid;
+  Stream<int>? _unreadNotifStream;
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _onlineDriversStream;
 
   // Live GPS State untuk Mahasiswa (tetap meminta lokasi real perangkat)
   LatLng _studentGps =
@@ -112,9 +121,19 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _loadUserData() {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user != null) {
+    void attachForUser(User? user) {
+      if (user?.uid == _attachedUid && _userSub != null) return;
+      _attachedUid = user?.uid;
       _userSub?.cancel();
+      _walletSub?.cancel();
+      if (user == null) {
+        if (mounted) setState(() => _unreadNotifStream = null);
+        return;
+      }
+      _unreadNotifStream = NotificationService.streamUnreadCount(
+        user.uid,
+      ).asBroadcastStream();
+
       _userSub = FirebaseFirestore.instance
           .collection('users')
           .doc(user.uid)
@@ -130,15 +149,16 @@ class _HomeScreenState extends State<HomeScreen>
                   }
                   if (data['facultas'] != null &&
                       (data['facultas'] as String).isNotEmpty) {
-                    _userFaculty = facultyDisplayName(data['facultas'] as String);
+                    _userFaculty = facultyDisplayName(
+                      data['facultas'] as String,
+                    );
                   }
                   _userPhotoUrl = (data['photoUrl'] ?? '').toString().trim();
                 });
               }
             }
-          });
+          }, onError: (_) {});
 
-      _walletSub?.cancel();
       _walletSub = FirebaseFirestore.instance
           .collection('wallets')
           .doc(user.uid)
@@ -151,8 +171,12 @@ class _HomeScreenState extends State<HomeScreen>
                 _coinBalance = (data?['coins'] as num?)?.toInt() ?? 0;
               });
             }
-          });
+          }, onError: (_) {});
     }
+
+    attachForUser(FirebaseAuth.instance.currentUser);
+    _authSub?.cancel();
+    _authSub = FirebaseAuth.instance.authStateChanges().listen(attachForUser);
   }
 
   Future<void> _initStudentGps() async {
@@ -183,6 +207,54 @@ class _HomeScreenState extends State<HomeScreen>
     });
   }
 
+  Future<void> _handleUseVoucherFromPromo(VoucherModel voucher) async {
+    final cat = voucher.category.toUpperCase();
+    if (cat == 'MAKAN') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => FoodMerchantsScreen(initialVoucher: voucher),
+        ),
+      );
+      return;
+    }
+    if (cat == 'TITIP') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              ServiceOrderScreen(serviceType: 'titip', initialVoucher: voucher),
+        ),
+      );
+      return;
+    }
+    if (cat == 'DOMPET') {
+      final beforeBal = _walletBalance;
+      final afterBal = await showTopUpModal(context);
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (afterBal != null && afterBal > beforeBal && uid != null) {
+        final topUpAmt = afterBal - beforeBal;
+        final saved = VoucherService.calculateDiscount(voucher, topUpAmt);
+        if (saved > 0) {
+          await VoucherService.redeemVoucher(
+            uid: uid,
+            voucher: voucher,
+            savedAmount: saved,
+            serviceLabel: 'Top Up GasPay',
+            note: 'Bonus / Cashback Top Up saldo GasPay',
+          );
+        }
+      }
+      return;
+    }
+    // ANTAR atau EVENT -> langsung ke layanan Antar (GasRide) dengan voucher terpasang
+    setState(() {
+      _presetVoucher = voucher;
+      _navIndex = 2;
+      _orderSignal++;
+    });
+  }
+
   void _openJadwalKuliahScreen() {
     Navigator.push(
       context,
@@ -197,6 +269,12 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
+    _onlineDriversStream = FirebaseFirestore.instance
+        .collection('users')
+        .where('isOnline', isEqualTo: true)
+        .limit(30)
+        .snapshots()
+        .asBroadcastStream();
     _loadUserData();
     _initStudentGps();
     SessionOrderStore.purgeOlderThanOneMonthDatabase();
@@ -214,6 +292,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _authSub?.cancel();
     _userSub?.cancel();
     _walletSub?.cancel();
     _gpsStreamSub?.cancel();
@@ -248,13 +327,19 @@ class _HomeScreenState extends State<HomeScreen>
   // Body Router
   // ─────────────────────────────────────────────────────────────────────────
   Widget _buildBodyContent(Color tp, Color ts, bool isDark, Color border) {
-    if (_navIndex == 1) return const PromoScreen();
+    if (_navIndex == 1) {
+      return PromoScreen(onUseVoucher: _handleUseVoucherFromPromo);
+    }
     if (_navIndex == 2) {
       return pesanan.PesananScreen(
         openHistorySignal: _historySignal,
         openOrderSignal: _orderSignal,
         initialDestination: _presetDestination,
-        onBackToHome: () => setState(() => _navIndex = 0),
+        initialVoucher: _presetVoucher,
+        onBackToHome: () => setState(() {
+          _presetVoucher = null;
+          _navIndex = 0;
+        }),
       );
     }
     if (_navIndex == 3) {
@@ -357,11 +442,7 @@ class _HomeScreenState extends State<HomeScreen>
           ),
           const SizedBox(width: 8),
           StreamBuilder<int>(
-            stream: FirebaseAuth.instance.currentUser?.uid != null
-                ? NotificationService.streamUnreadCount(
-                    FirebaseAuth.instance.currentUser!.uid,
-                  )
-                : const Stream<int>.empty(),
+            stream: _unreadNotifStream ?? const Stream<int>.empty(),
             builder: (context, snap) {
               final unread = snap.data ?? 0;
               return GestureDetector(
@@ -715,7 +796,12 @@ class _HomeScreenState extends State<HomeScreen>
                 const Spacer(),
                 _buildWalletAction(
                   Icons.add_rounded,
-                  onTap: () => showTopUpModal(context),
+                  onTap: () async {
+                    final updated = await showTopUpModal(context);
+                    if (updated != null && mounted) {
+                      setState(() => _walletBalance = updated);
+                    }
+                  },
                 ),
                 const SizedBox(width: 8),
                 _buildWalletAction(
@@ -1107,17 +1193,15 @@ class _HomeScreenState extends State<HomeScreen>
   // ─────────────────────────────────────────────────────────────────────────
   Widget _buildDriversRow(Color tp, Color ts, bool isDark) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: FirebaseFirestore.instance
-          .collection('users')
-          .where('role', whereIn: ['driver_kampus', 'driver_umum'])
-          .where('isOnline', isEqualTo: true)
-          .snapshots(),
+      stream: _onlineDriversStream,
       builder: (context, snapshot) {
         final List<Map<String, String>> drivers = [];
 
         if (snapshot.hasData) {
           for (final doc in snapshot.data!.docs) {
             final data = doc.data();
+            final role = (data['role'] ?? '').toString();
+            if (role != 'driver_kampus' && role != 'driver_umum') continue;
             if (!UserModel.canDriverTakeOrders(data)) continue;
             if (!RideDispatchService.isDriverPresenceFresh(data)) continue;
 
@@ -1126,7 +1210,7 @@ class _HomeScreenState extends State<HomeScreen>
             final shortName = parts.length > 1 && parts[1].isNotEmpty
                 ? '${parts[0]} ${parts[1][0]}.'
                 : parts[0];
-            final ratingVal = (data['rating'] as num?)?.toDouble() ?? 5.0;
+            final ratingVal = (data['rating'] as num?)?.toDouble() ?? 0.0;
             final dLat = (data['lastLat'] as num?)?.toDouble();
             final dLng = (data['lastLng'] as num?)?.toDouble();
             final pos = (dLat != null && dLng != null)
@@ -1138,7 +1222,7 @@ class _HomeScreenState extends State<HomeScreen>
 
             drivers.add({
               'name': shortName,
-              'rating': (ratingVal > 0 ? ratingVal : 5.0).toStringAsFixed(1),
+              'rating': ratingVal > 0 ? ratingVal.toStringAsFixed(1) : 'Baru',
               'dist': '${distKm.toStringAsFixed(1)} km (~$eta mnt)',
               'landmark': 'Gedung Biro Rektor USU',
             });

@@ -9,6 +9,7 @@ import 'driver_umum_trip_complete_screen.dart';
 import '../../../services/trip_service.dart';
 import '../../../services/map_route_service.dart';
 import '../../../services/wallet_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kCampusDark = Color(0xFF1D2210);
@@ -234,8 +235,10 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
     }
 
     if (_simulationPath.length < 2) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Rute tujuan belum tersedia.')),
+      AppPopupDialog.showWarning(
+        context,
+        title: 'Rute Belum Siap',
+        message: 'Rute tujuan belum tersedia untuk disimulasikan.',
       );
       return;
     }
@@ -257,12 +260,13 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
           _etaMinutes = 0;
           _tripProgress = 1.0;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Telah tiba di ${widget.dropoffAddress}!'),
-            backgroundColor: Colors.green,
-            behavior: SnackBarBehavior.floating,
-          ),
+        AppPopupDialog.showStatusUpdate(
+          context,
+          badgeText: 'TIBA DI TUJUAN',
+          title: 'Telah Tiba di Tujuan',
+          message:
+              'Anda telah tiba di ${widget.dropoffAddress}. Silakan selesaikan perjalanan.',
+          icon: Icons.flag_rounded,
         );
         return;
       }
@@ -329,13 +333,6 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
     const styles = GasMapStyle.values;
     final nextIdx = (styles.indexOf(_mapStyle) + 1) % styles.length;
     setState(() => _mapStyle = styles[nextIdx]);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Tema peta: ${styles[nextIdx].label}'),
-        duration: const Duration(seconds: 1),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
   }
 
   Future<void> _openGoogleMaps() async {
@@ -345,14 +342,11 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
     );
     if (!mounted) return;
     if (!launched) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Tidak dapat membuka Google Maps eksternal menuju: ${widget.dropoffAddress}',
-          ),
-          backgroundColor: Colors.orange,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showWarning(
+        context,
+        title: 'Google Maps Tidak Tersedia',
+        message:
+            'Tidak dapat membuka Google Maps eksternal menuju ${widget.dropoffAddress}.',
       );
     }
   }
@@ -444,14 +438,12 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
             ),
             onPressed: () {
               Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    'Sinyal SOS & koordinat ($coordText) dikirim ke Pos Satpam Kampus!',
-                  ),
-                  backgroundColor: Colors.redAccent,
-                  behavior: SnackBarBehavior.floating,
-                ),
+              AppPopupDialog.showWarning(
+                context,
+                title: 'Sinyal Darurat (SOS) Terkirim',
+                message:
+                    'Sinyal SOS beserta koordinat ($coordText) telah dikirim ke Pos Satpam Kampus USU.',
+                icon: Icons.sos_rounded,
               );
             },
             child: const Text(
@@ -488,17 +480,20 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
       final int commission = result['commission'] as int;
       final int netEarnings = result['netEarnings'] as int;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isCash
-                ? 'Trip Selesai! Terima Tunai Rp ${WalletService.formatRupiah(widget.fareAmount)}. Komisi platform Rp ${WalletService.formatRupiah(commission)} dipotong dari saldo GasPay.'
-                : 'Trip Selesai! Pendapatan bersih Rp ${WalletService.formatRupiah(netEarnings)} telah masuk ke saldo GasPay kamu.',
-          ),
-          backgroundColor: Colors.green,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showOrderCompleted(
+        context,
+        title: 'Perjalanan Selesai!',
+        message: isCash
+            ? 'Terima tunai Rp ${WalletService.formatRupiah(widget.fareAmount)} dari penumpang. Komisi platform Rp ${WalletService.formatRupiah(commission)} dipotong dari saldo GasPay.'
+            : 'Pendapatan bersih perjalanan ini telah masuk ke saldo GasPay Anda.',
+        amountCaption:
+            isCash ? 'Total Diterima Tunai' : 'Pendapatan Bersih GasPay',
+        amountLabel: isCash
+            ? 'Rp ${WalletService.formatRupiah(widget.fareAmount)}'
+            : '+Rp ${WalletService.formatRupiah(netEarnings)}',
+        buttonText: 'Lihat Ringkasan',
       );
+      if (!mounted) return;
 
       Navigator.pushReplacement(
         context,
@@ -518,11 +513,10 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal menyelesaikan trip: $e'),
-          backgroundColor: Colors.redAccent,
-        ),
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Menyelesaikan Perjalanan',
+        message: 'Terjadi kendala saat menyelesaikan perjalanan: $e',
       );
     } finally {
       if (mounted) setState(() => _isCompleting = false);
@@ -988,11 +982,12 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
                   _buildCircleAction(
                     icon: Icons.chat_bubble_outline,
                     onTap: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Membuka chat penumpang...'),
-                          behavior: SnackBarBehavior.floating,
-                        ),
+                      AppPopupDialog.showInfo(
+                        context,
+                        title: 'Hubungi Penumpang',
+                        message:
+                            'Silakan koordinasikan titik jemput bersama ${widget.passengerName} saat tiba di lokasi.',
+                        icon: Icons.chat_bubble_outline_rounded,
                       );
                     },
                   ),
@@ -1000,11 +995,12 @@ class _DriverUmumActiveTripScreenState extends State<DriverUmumActiveTripScreen>
                   _buildCircleAction(
                     icon: Icons.phone_outlined,
                     onTap: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Menghubungi telepon penumpang...'),
-                          behavior: SnackBarBehavior.floating,
-                        ),
+                      AppPopupDialog.showInfo(
+                        context,
+                        title: 'Panggilan Penumpang',
+                        message:
+                            'Fitur panggilan langsung tersedia untuk penumpang ${widget.passengerName}.',
+                        icon: Icons.phone_outlined,
                       );
                     },
                   ),

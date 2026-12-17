@@ -1,6 +1,10 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../services/admin_service.dart';
+import '../../services/auth_services.dart';
+import '../../services/wallet_service.dart';
+import '../../widgets/app_popup_dialog.dart';
 import '../login_screen.dart';
 import 'admin_theme.dart';
 import 'verification/driver_verification_screen.dart';
@@ -30,37 +34,21 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
   int _currentIndex = 0;
   int _userTabIndex = 0;
   String _selectedChartRange = '7 Hari Terakhir';
+  bool _chartShowRevenue = true; // true: Pendapatan Komisi Admin, false: Jumlah Order
 
-  // Data grafik dinamis sesuai rentang waktu
-  final Map<String, List<Map<String, double>>> _chartData = {
-    '7 Hari Terakhir': [
-      {'height': 40, 'fill': 0.7},
-      {'height': 60, 'fill': 0.5},
-      {'height': 80, 'fill': 0.9},
-      {'height': 70, 'fill': 0.4},
-      {'height': 100, 'fill': 1.0},
-      {'height': 50, 'fill': 0.6},
-      {'height': 65, 'fill': 0.5},
-    ],
-    '30 Hari Terakhir': [
-      {'height': 65, 'fill': 0.8},
-      {'height': 80, 'fill': 0.65},
-      {'height': 95, 'fill': 0.95},
-      {'height': 75, 'fill': 0.5},
-      {'height': 90, 'fill': 0.85},
-      {'height': 70, 'fill': 0.7},
-      {'height': 85, 'fill': 0.75},
-    ],
-    'Bulan Ini': [
-      {'height': 50, 'fill': 0.6},
-      {'height': 70, 'fill': 0.7},
-      {'height': 85, 'fill': 0.8},
-      {'height': 90, 'fill': 0.9},
-      {'height': 95, 'fill': 0.95},
-      {'height': 60, 'fill': 0.55},
-      {'height': 75, 'fill': 0.65},
-    ],
-  };
+  late final Stream<List<Map<String, dynamic>>> _ordersStream;
+  late final Stream<Map<String, int>> _statsStream;
+  late final Stream<int> _openReportsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    // Cache stream sekali di initState agar tidak membuat listener Firestore baru setiap setState
+    _ordersStream = _adminService.getOrdersRawStream().asBroadcastStream();
+    _statsStream = _adminService.getDashboardStatsStream().asBroadcastStream();
+    _openReportsStream =
+        _adminService.getOpenReportsCountStream().asBroadcastStream();
+  }
 
   void _handleLogout() {
     showDialog(
@@ -81,8 +69,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               elevation: 0,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
+              await AuthService().logout();
+              if (!mounted) return;
               Navigator.pushAndRemoveUntil(
                 context,
                 MaterialPageRoute(builder: (_) => const LoginScreen()),
@@ -162,12 +152,13 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               ),
               onPressed: () async {
                 if (titleCtrl.text.trim().isEmpty || msgCtrl.text.trim().isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Judul dan pesan tidak boleh kosong')),
+                  await AppPopupDialog.showWarning(
+                    context,
+                    title: 'Data Belum Lengkap',
+                    message: 'Judul dan isi pesan pengumuman tidak boleh kosong.',
                   );
                   return;
                 }
-                final messenger = ScaffoldMessenger.of(context);
                 Navigator.pop(ctx);
                 try {
                   await _adminService.sendBroadcastAnnouncement(
@@ -175,15 +166,19 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                     message: msgCtrl.text.trim(),
                     targetRole: target,
                   );
-                  messenger.showSnackBar(
-                    const SnackBar(
-                      content: Text('Pengumuman berhasil disiarkan ke Firebase!'),
-                      backgroundColor: AdminTheme.primaryDeep,
-                    ),
+                  if (!mounted) return;
+                  await AppPopupDialog.showSuccess(
+                    this.context,
+                    title: 'Pengumuman Disiarkan',
+                    message:
+                        'Pengumuman telah berhasil dikirim ke seluruh pengguna sasaran ($target).',
                   );
                 } catch (e) {
-                  messenger.showSnackBar(
-                    SnackBar(content: Text('Gagal mengirim: $e'), backgroundColor: Colors.red),
+                  if (!mounted) return;
+                  await AppPopupDialog.showError(
+                    this.context,
+                    title: 'Gagal Mengirim Pengumuman',
+                    message: 'Terjadi kendala saat menyiarkan pengumuman: $e',
                   );
                 }
               },
@@ -258,18 +253,19 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-        decoration: BoxDecoration(
-          color: cardBg,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
+      isScrollControlled: true,
+      builder: (ctx) => Material(
+        color: cardBg,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        clipBehavior: Clip.antiAlias,
         child: SafeArea(
           top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
               Center(
                 child: Container(
                   width: 44,
@@ -394,6 +390,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                 },
               ),
             ],
+            ),
           ),
         ),
       ),
@@ -442,25 +439,33 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
     );
 
+    // Render hanya tab aktif agar tab Admin lain tidak menahan RAM dan
+    // tidak membuka stream Firestore secara bersamaan saat belum dibuka.
+    final Widget activeBody = switch (_currentIndex) {
+      0 => _buildDashboardContent(
+        context,
+        isDark,
+        bg,
+        textColorPrimary,
+        textColorSecondary,
+        borderColor,
+      ),
+      1 => AdminDriversScreen(initialTab: _userTabIndex),
+      3 => const AdminOrdersScreen(),
+      4 => const AdminReportsScreen(),
+      _ => _buildDashboardContent(
+        context,
+        isDark,
+        bg,
+        textColorPrimary,
+        textColorSecondary,
+        borderColor,
+      ),
+    };
+
     return Scaffold(
       backgroundColor: bg,
-      body: IndexedStack(
-        index: _currentIndex,
-        children: [
-          _buildDashboardContent(
-            context,
-            isDark,
-            bg,
-            textColorPrimary,
-            textColorSecondary,
-            borderColor,
-          ),
-          AdminDriversScreen(initialTab: _userTabIndex),
-          const SizedBox(), // Spacer for center Quick Action button
-          const AdminOrdersScreen(),
-          const AdminReportsScreen(),
-        ],
-      ),
+      body: activeBody,
       bottomNavigationBar: _buildBottomNav(isDark),
     );
   }
@@ -562,18 +567,27 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
       child: SingleChildScrollView(
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
-        child: StreamBuilder<Map<String, dynamic>>(
-          stream: _adminService.getDashboardRevenueAndTripsStream(),
+        child: StreamBuilder<List<Map<String, dynamic>>>(
+          stream: _ordersStream,
           builder: (context, revSnapshot) {
-            final revData = revSnapshot.data ?? {};
-            final String revenueText = revData['revenueText'] ?? 'Rp 2.450.000';
-            final String weeklyTripText = revData['weeklyTripText'] ?? '8.900';
-            final int issueTrips = revData['issueTrips'] ?? 2;
+            final summary = AdminService.computeRevenueSummary(
+              revSnapshot.data ?? const [],
+              chartRange: _selectedChartRange,
+            );
+            final String adminCommText =
+                'Rp ${WalletService.formatRupiah(summary.totalAdminCommission)}';
+            final String grossText =
+                'Rp ${WalletService.formatRupiah(summary.totalGrossRevenue)}';
+            final String partnerNetText =
+                'Rp ${WalletService.formatRupiah(summary.totalPaidToPartners)}';
+            final String todayCommText =
+                'Rp ${WalletService.formatRupiah(summary.todayAdminCommission)}';
+            final int issueTrips = summary.issueTrips;
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // ── 1. Header (Disamakan dengan gaya DriverHomeScreen) ──────
+                // ── 1. Header (Obsidian + Electric Lime) ────────────────────
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
@@ -625,7 +639,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                             children: [
                               Flexible(
                                 child: Text(
-                                  'Dashboard Kampus',
+                                  'Keuangan & Admin',
                                   style: _body(textColorPrimary, 17, FontWeight.bold),
                                   overflow: TextOverflow.ellipsis,
                                   maxLines: 1,
@@ -653,11 +667,11 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           const SizedBox(height: 3),
                           Row(
                             children: [
-                              Icon(Icons.school_rounded, size: 13, color: textColorSecondary),
+                              Icon(Icons.account_balance_rounded, size: 13, color: textColorSecondary),
                               const SizedBox(width: 4),
                               Flexible(
                                 child: Text(
-                                  'Universitas Sumatera Utara • Panel Kontrol',
+                                  'GasKampus USU • Arus Dana Real-Time',
                                   style: _body(textColorSecondary, 11.5, FontWeight.w500),
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -668,47 +682,52 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    // Notification Button
-                    GestureDetector(
-                      onTap: () => setState(() => _currentIndex = 4),
-                      child: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: cardBg,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: borderColor),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.05),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
-                        ),
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            Icon(Icons.notifications_outlined, color: textColorPrimary, size: 20),
-                            Positioned(
-                              top: 9,
-                              right: 9,
-                              child: Container(
-                                width: 7,
-                                height: 7,
-                                decoration: BoxDecoration(
-                                  color: Colors.red,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: cardBg, width: 1.5),
+                    StreamBuilder<int>(
+                      stream: _openReportsStream,
+                      builder: (context, repSnap) {
+                        final openReports = repSnap.data ?? 0;
+                        return GestureDetector(
+                          onTap: () => setState(() => _currentIndex = 4),
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: cardBg,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: borderColor),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.05),
+                                  blurRadius: 6,
+                                  offset: const Offset(0, 2),
                                 ),
-                              ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ),
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                Icon(Icons.notifications_outlined, color: textColorPrimary, size: 20),
+                                if (openReports > 0)
+                                  Positioned(
+                                    top: 8,
+                                    right: 8,
+                                    child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: Colors.red,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(color: cardBg, width: 1.5),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
                     ),
                     const SizedBox(width: 8),
-                    // Logout Button
                     GestureDetector(
                       onTap: _handleLogout,
                       child: Container(
@@ -725,9 +744,9 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                   ],
                 ),
 
-                const SizedBox(height: 22),
+                const SizedBox(height: 20),
 
-                // ── 2. Hero Card Gelap Khas Driver (Obsidian + Electric Lime) ─
+                // ── 2. Hero Card Pendapatan & Komisi Masuk Admin (Obsidian + Electric Lime) ─
                 GestureDetector(
                   onTap: () => setState(() => _currentIndex = 3),
                   child: Container(
@@ -737,8 +756,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                       color: AdminTheme.heroDark,
                       borderRadius: BorderRadius.circular(24),
                       border: Border.all(
-                        color: AdminTheme.primary.withValues(alpha: 0.25),
-                        width: 1,
+                        color: AdminTheme.primary.withValues(alpha: 0.3),
+                        width: 1.2,
                       ),
                       boxShadow: [
                         BoxShadow(
@@ -752,12 +771,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                       clipBehavior: Clip.none,
                       children: [
                         Positioned(
-                          right: -18,
-                          bottom: -24,
+                          right: -16,
+                          top: 8,
                           child: Icon(
-                            Icons.insights_rounded,
-                            size: 132,
-                            color: Colors.white.withValues(alpha: 0.05),
+                            Icons.account_balance_wallet_rounded,
+                            size: 120,
+                            color: Colors.white.withValues(alpha: 0.045),
                           ),
                         ),
                         Column(
@@ -767,12 +786,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  'TRIP KAMPUS HARI INI',
+                                  'PENDAPATAN MASUK ADMIN (KOMISI)',
                                   style: _body(
                                     const Color(0xFF94A3B8),
-                                    11,
+                                    10.5,
                                     FontWeight.bold,
-                                    ls: 1.2,
+                                    ls: 1.1,
                                   ),
                                 ),
                                 Container(
@@ -794,7 +813,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                                       ),
                                       const SizedBox(width: 5),
                                       Text(
-                                        'Firestore Live',
+                                        'Real-Time',
                                         style: _body(AdminTheme.primary, 10, FontWeight.bold),
                                       ),
                                     ],
@@ -803,33 +822,86 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                               ],
                             ),
                             const SizedBox(height: 8),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                adminCommText,
+                                style: _body(AdminTheme.primary, 34, FontWeight.w900, h: 1.08),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
                             Row(
-                              crossAxisAlignment: CrossAxisAlignment.baseline,
-                              textBaseline: TextBaseline.alphabetic,
                               children: [
-                                Text(
-                                  weeklyTripText,
-                                  style: _body(AdminTheme.primary, 36, FontWeight.w900, h: 1.05),
+                                const Icon(
+                                  Icons.trending_up_rounded,
+                                  size: 15,
+                                  color: Color(0xFF86EFAC),
                                 ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'Trip Selesai',
-                                  style: _body(const Color(0xFF94A3B8), 13, FontWeight.w600),
+                                const SizedBox(width: 5),
+                                Expanded(
+                                  child: Text(
+                                    'Hari ini: +$todayCommText (${summary.todayCompletedTrips} order selesai)',
+                                    style: _body(
+                                      const Color(0xFFCBD5E1),
+                                      12,
+                                      FontWeight.w600,
+                                    ),
+                                  ),
                                 ),
                               ],
                             ),
                             const SizedBox(height: 16),
+                            Container(
+                              height: 1,
+                              color: Colors.white.withValues(alpha: 0.1),
+                            ),
+                            const SizedBox(height: 14),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _buildHeroMetricColumn(
+                                    label: 'Total Omzet (Gross)',
+                                    value: grossText,
+                                    valueColor: Colors.white,
+                                  ),
+                                ),
+                                Container(
+                                  width: 1,
+                                  height: 32,
+                                  color: Colors.white.withValues(alpha: 0.1),
+                                ),
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(left: 12),
+                                    child: _buildHeroMetricColumn(
+                                      label: 'Hak Driver & Merchant',
+                                      value: partnerNetText,
+                                      valueColor: const Color(0xFF93C5FD),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
                             Wrap(
                               spacing: 8,
                               runSpacing: 8,
                               children: [
-                                _buildHeroChip(Icons.payments_rounded, revenueText),
-                                _buildHeroChip(Icons.flag_rounded, 'Target: 100 Trip/Hari'),
-                                if (issueTrips > 0)
+                                _buildHeroChip(
+                                  Icons.check_circle_outline_rounded,
+                                  '${summary.completedTrips} Selesai',
+                                ),
+                                _buildHeroChip(
+                                  Icons.bolt_rounded,
+                                  '${summary.activeTrips} Sedang Berjalan',
+                                  iconColor: const Color(0xFF60A5FA),
+                                ),
+                                if (summary.cancelledTrips > 0)
                                   _buildHeroChip(
-                                    Icons.warning_amber_rounded,
-                                    '$issueTrips Kendala',
-                                    iconColor: Colors.orangeAccent,
+                                    Icons.cancel_outlined,
+                                    '${summary.cancelledTrips} Batal',
+                                    iconColor: Colors.redAccent,
                                   ),
                               ],
                             ),
@@ -840,37 +912,205 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                   ),
                 ),
 
-                const SizedBox(height: 24),
+                const SizedBox(height: 22),
 
-                // ── 3. Stats Grid (Realtime dari Users Collection) ───────────
+                // ── 3. Rincian Potongan & Aliran Dana Admin ─────────────────
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.analytics_rounded, color: accentColor, size: 20),
+                        Icon(Icons.pie_chart_rounded, color: accentColor, size: 20),
                         const SizedBox(width: 8),
-                        Text('Statistik Utama', style: _body(textColorPrimary, 17, FontWeight.bold)),
+                        Text(
+                          'Rincian Potongan Masuk Admin',
+                          style: _body(textColorPrimary, 16.5, FontWeight.bold),
+                        ),
                       ],
                     ),
-                    Text('Ketuk untuk detail', style: _body(textColorSecondary, 11, FontWeight.w500)),
+                    GestureDetector(
+                      onTap: () => setState(() => _currentIndex = 3),
+                      child: Text(
+                        'Detail Order',
+                        style: _body(accentColor, 12, FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _buildCommissionBreakdownCard(
+                  summary: summary,
+                  isDark: isDark,
+                  textPrimary: textColorPrimary,
+                  textSecondary: textColorSecondary,
+                  borderColor: borderColor,
+                ),
+
+                const SizedBox(height: 24),
+
+                // ── 4. Grafik Aktivitas & Pendapatan Real-Time ──────────────
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.bar_chart_rounded, color: accentColor, size: 20),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Grafik Aktivitas Live',
+                          style: _body(textColorPrimary, 16.5, FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    PopupMenuButton<String>(
+                      initialValue: _selectedChartRange,
+                      onSelected: (val) => setState(() => _selectedChartRange = val),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      itemBuilder: (ctx) => const [
+                        PopupMenuItem(
+                          value: '7 Hari Terakhir',
+                          child: Text('7 Hari Terakhir', style: TextStyle(fontSize: 12)),
+                        ),
+                        PopupMenuItem(
+                          value: '30 Hari Terakhir',
+                          child: Text('30 Hari Terakhir', style: TextStyle(fontSize: 12)),
+                        ),
+                        PopupMenuItem(
+                          value: 'Bulan Ini',
+                          child: Text('Bulan Ini', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: borderColor),
+                        ),
+                        child: Row(
+                          children: [
+                            Text(_selectedChartRange, style: _body(textColorPrimary, 11, FontWeight.bold)),
+                            const SizedBox(width: 4),
+                            Icon(Icons.keyboard_arrow_down_rounded, color: textColorPrimary, size: 16),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _buildRealtimeActivityChart(
+                  summary: summary,
+                  isDark: isDark,
+                  textPrimary: textColorPrimary,
+                  textSecondary: textColorSecondary,
+                  borderColor: borderColor,
+                ),
+
+                const SizedBox(height: 24),
+
+                // ── 5. Rincian Transaksi & Potongan Terbaru (Real-Time) ─────
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.receipt_long_rounded, color: accentColor, size: 20),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Transaksi & Potongan Live',
+                          style: _body(textColorPrimary, 16.5, FontWeight.bold),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: const BoxDecoration(
+                            color: AdminTheme.primary,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ],
+                    ),
+                    GestureDetector(
+                      onTap: () => setState(() => _currentIndex = 3),
+                      child: Text('Semua', style: _body(accentColor, 12, FontWeight.bold)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (summary.recentTransactions.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(20),
+                    decoration: AdminTheme.cardDecoration(isDark, radius: 18),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.inbox_outlined,
+                          size: 36,
+                          color: textColorSecondary.withValues(alpha: 0.6),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Belum ada transaksi order di Firestore',
+                          style: _body(textColorPrimary, 13.5, FontWeight.bold),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Setiap order Antar, GasMakan, dan GasTitip akan muncul di sini secara real-time lengkap dengan potongan komisi Admin.',
+                          textAlign: TextAlign.center,
+                          style: _body(textColorSecondary, 11.5, FontWeight.w500, h: 1.4),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Column(
+                    children: summary.recentTransactions
+                        .map(
+                          (tx) => _buildRealtimeTransactionCard(
+                            tx,
+                            isDark,
+                            textColorPrimary,
+                            textColorSecondary,
+                          ),
+                        )
+                        .toList(),
+                  ),
+
+                const SizedBox(height: 24),
+
+                // ── 6. Pengguna & Ekosistem Kampus (Realtime dari Users) ────
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.groups_rounded, color: accentColor, size: 20),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Ekosistem & Verifikasi',
+                          style: _body(textColorPrimary, 16.5, FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    Text('Real-Time', style: _body(textColorSecondary, 11, FontWeight.w600)),
                   ],
                 ),
                 const SizedBox(height: 14),
                 StreamBuilder<Map<String, int>>(
-                  stream: _adminService.getDashboardStatsStream(),
+                  stream: _statsStream,
                   builder: (context, snapshot) {
                     final stats = snapshot.data ?? {};
                     final mhsCount = stats['totalMahasiswa'] ?? 0;
                     final driverMhsCount = stats['driverMahasiswa'] ?? 0;
                     final driverUmumCount = stats['driverUmum'] ?? 0;
+                    final merchantCount = stats['totalMerchants'] ?? 0;
                     final pendingDriverMhs = stats['pendingDriverMahasiswa'] ?? 0;
                     final pendingDriverUmum = stats['pendingDriverUmum'] ?? 0;
                     final pendingVerification = stats['pendingVerification'] ?? 0;
-
-                    final mhsDisplay = '$mhsCount';
-                    final driverMhsDisplay = '$driverMhsCount';
-                    final driverUmumDisplay = '$driverUmumCount';
+                    final approvedDrivers = stats['approvedDrivers'] ?? 0;
 
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -944,8 +1184,8 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                                       const SizedBox(height: 2),
                                       Text(
                                         pendingVerification > 0
-                                            ? 'Mhs: $pendingDriverMhs · Umum: $pendingDriverUmum — Ketuk untuk periksa & aktifkan izin narik'
-                                            : 'Periksa berkas pendaftar & atur status bisa narik driver',
+                                            ? 'Mhs: $pendingDriverMhs · Umum: $pendingDriverUmum — Ketuk untuk aktifkan izin narik'
+                                            : '$approvedDrivers driver sudah aktif bisa narik',
                                         style: _body(
                                           textColorSecondary,
                                           11,
@@ -985,12 +1225,12 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                           crossAxisCount: 2,
                           mainAxisSpacing: 12,
                           crossAxisSpacing: 12,
-                          childAspectRatio: 1.22,
+                          childAspectRatio: 1.24,
                           children: [
                             _buildStatCard(
                               label: 'Total Mahasiswa',
-                              value: mhsDisplay,
-                              percent: '+5.2%',
+                              value: '$mhsCount',
+                              percent: 'Aktif',
                               icon: Icons.school_rounded,
                               iconBg: const Color(0xFF3B82F6).withValues(alpha: 0.14),
                               iconColor: const Color(0xFF3B82F6),
@@ -1002,8 +1242,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                             ),
                             _buildStatCard(
                               label: 'Driver Mahasiswa',
-                              value: driverMhsDisplay,
-                              percent: '+1.2%',
+                              value: '$driverMhsCount',
+                              percent: pendingDriverMhs > 0
+                                  ? '$pendingDriverMhs Pending'
+                                  : 'Komisi 10%',
                               icon: Icons.moped_rounded,
                               iconBg: AdminTheme.heroDark,
                               iconColor: AdminTheme.primary,
@@ -1015,8 +1257,10 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                             ),
                             _buildStatCard(
                               label: 'Driver Umum',
-                              value: driverUmumDisplay,
-                              percent: '+2.4%',
+                              value: '$driverUmumCount',
+                              percent: pendingDriverUmum > 0
+                                  ? '$pendingDriverUmum Pending'
+                                  : 'Komisi 15%',
                               icon: Icons.two_wheeler_rounded,
                               iconBg: const Color(0xFFF59E0B).withValues(alpha: 0.15),
                               iconColor: const Color(0xFFF59E0B),
@@ -1027,154 +1271,29 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                               }),
                             ),
                             _buildStatCard(
-                              label: 'Total Pendapatan',
-                              value: revenueText,
-                              percent: '+10%',
-                              icon: Icons.account_balance_wallet_rounded,
-                              iconBg: const Color(0xFF10B981).withValues(alpha: 0.14),
-                              iconColor: const Color(0xFF10B981),
+                              label: 'Mitra Merchant',
+                              value: '$merchantCount',
+                              percent: 'GasMakan',
+                              icon: Icons.storefront_rounded,
+                              iconBg: const Color(0xFF8B5CF6).withValues(alpha: 0.14),
+                              iconColor: const Color(0xFF8B5CF6),
                               isDark: isDark,
-                              onTap: () => setState(() => _currentIndex = 3),
-                            ),
-                          ],
-                        ),
-
-                        const SizedBox(height: 26),
-
-                        // ── 4. Grafik Aktivitas ─────────────────────────────
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(Icons.bar_chart_rounded, color: accentColor, size: 20),
-                                const SizedBox(width: 8),
-                                Text('Grafik Aktivitas', style: _body(textColorPrimary, 17, FontWeight.bold)),
-                              ],
-                            ),
-                            PopupMenuButton<String>(
-                              initialValue: _selectedChartRange,
-                              onSelected: (val) => setState(() => _selectedChartRange = val),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                              itemBuilder: (ctx) => const [
-                                PopupMenuItem(value: '7 Hari Terakhir', child: Text('7 Hari Terakhir', style: TextStyle(fontSize: 12))),
-                                PopupMenuItem(value: '30 Hari Terakhir', child: Text('30 Hari Terakhir', style: TextStyle(fontSize: 12))),
-                                PopupMenuItem(value: 'Bulan Ini', child: Text('Bulan Ini', style: TextStyle(fontSize: 12))),
-                              ],
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: cardBg,
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(color: borderColor),
-                                ),
-                                child: Row(
-                                  children: [
-                                    Text(_selectedChartRange, style: _body(textColorPrimary, 11, FontWeight.bold)),
-                                    const SizedBox(width: 4),
-                                    Icon(Icons.keyboard_arrow_down_rounded, color: textColorPrimary, size: 16),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.all(20),
-                          decoration: AdminTheme.cardDecoration(isDark, radius: 22),
-                          child: Column(
-                            children: [
-                              Row(
-                                children: [
-                                  _chartLegend('Puncak Order', AdminTheme.primary, textColorSecondary),
-                                  const SizedBox(width: 14),
-                                  _chartLegend(
-                                    'Order Harian',
-                                    isDark ? AdminTheme.primary.withValues(alpha: 0.45) : AdminTheme.heroDark,
-                                    textColorSecondary,
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const AdminMerchantManagementScreen(),
                                   ),
-                                ],
-                              ),
-                              const SizedBox(height: 20),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: (_chartData[_selectedChartRange] ?? _chartData['7 Hari Terakhir']!)
-                                    .map((data) => _chartBar(data['height']!, data['fill']!, isDark))
-                                    .toList(),
-                              ),
-                              const SizedBox(height: 12),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: ['SEN', 'SEL', 'RAB', 'KAM', 'JUM', 'SAB', 'MIN']
-                                    .map(
-                                      (day) => SizedBox(
-                                        width: 26,
-                                        child: Text(
-                                          day,
-                                          textAlign: TextAlign.center,
-                                          style: _body(textColorSecondary, 10, FontWeight.bold),
-                                        ),
-                                      ),
-                                    )
-                                    .toList(),
-                              ),
-                            ],
-                          ),
-                        ),
-
-                        const SizedBox(height: 26),
-
-                        // ── 5. Aktivitas Terkini (Live Activity Feed) ───────
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Row(
-                              children: [
-                                Icon(Icons.bolt_rounded, color: accentColor, size: 20),
-                                const SizedBox(width: 6),
-                                Text('Aktivitas Terkini', style: _body(textColorPrimary, 17, FontWeight.bold)),
-                                const SizedBox(width: 8),
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: const BoxDecoration(
-                                    color: AdminTheme.primary,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            GestureDetector(
-                              onTap: () => setState(() => _currentIndex = 3),
-                              child: Text('Buka Pesanan', style: _body(accentColor, 12, FontWeight.bold)),
+                                );
+                              },
                             ),
                           ],
                         ),
-                        const SizedBox(height: 12),
-                        StreamBuilder<List<Map<String, dynamic>>>(
-                          stream: _adminService.getLiveActivitiesStream(),
-                          builder: (context, actSnapshot) {
-                            final activities = actSnapshot.data ?? [];
-                            return Column(
-                              children: activities
-                                  .map(
-                                    (act) => _buildLiveActivityCard(
-                                      act,
-                                      isDark,
-                                      textColorPrimary,
-                                      textColorSecondary,
-                                    ),
-                                  )
-                                  .toList(),
-                            );
-                          },
-                        ),
 
                         const SizedBox(height: 26),
 
-                        // ── 6. Perlu Tindakan (Action Center Dinamis) ───────
+                        // ── 7. Perlu Tindakan (Action Center Real-Time) ─────
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
@@ -1182,7 +1301,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                               children: [
                                 Icon(Icons.tune_rounded, color: accentColor, size: 20),
                                 const SizedBox(width: 8),
-                                Text('Perlu Tindakan', style: _body(textColorPrimary, 17, FontWeight.bold)),
+                                Text('Perlu Tindakan', style: _body(textColorPrimary, 16.5, FontWeight.bold)),
                               ],
                             ),
                             GestureDetector(
@@ -1201,7 +1320,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                         _buildActionItem(
                           title: 'Verifikasi Driver Mahasiswa',
                           sub: pendingDriverMhs > 0
-                              ? '$pendingDriverMhs Pendaftar belum bisa narik (menunggu review)'
+                              ? '$pendingDriverMhs pendaftar belum bisa narik (menunggu review)'
                               : 'Semua driver mahasiswa sudah diperiksa',
                           icon: Icons.how_to_reg_rounded,
                           iconBg: AdminTheme.heroDark,
@@ -1224,7 +1343,7 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                         _buildActionItem(
                           title: 'Verifikasi Driver Umum',
                           sub: pendingDriverUmum > 0
-                              ? '$pendingDriverUmum Pendaftar belum bisa narik (menunggu review)'
+                              ? '$pendingDriverUmum pendaftar belum bisa narik (menunggu review)'
                               : 'Semua driver umum sudah diperiksa',
                           icon: Icons.badge_outlined,
                           iconBg: const Color(0xFFF59E0B).withValues(alpha: 0.15),
@@ -1244,20 +1363,30 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
                             );
                           },
                         ),
-                        _buildActionItem(
-                          title: 'Laporan & Komplain User',
-                          sub: '5 Komplain pengguna belum selesai',
-                          icon: Icons.report_problem_rounded,
-                          iconBg: Colors.red.withValues(alpha: 0.13),
-                          iconColor: Colors.red,
-                          isDark: isDark,
-                          onProcess: () {
-                            setState(() => _currentIndex = 4);
+                        StreamBuilder<int>(
+                          stream: _openReportsStream,
+                          builder: (context, repSnap) {
+                            final openReports = repSnap.data ?? 0;
+                            return _buildActionItem(
+                              title: 'Laporan & Komplain User',
+                              sub: openReports > 0
+                                  ? '$openReports komplain pengguna belum selesai'
+                                  : 'Tidak ada komplain terbuka saat ini',
+                              icon: Icons.report_problem_rounded,
+                              iconBg: Colors.red.withValues(alpha: 0.13),
+                              iconColor: Colors.red,
+                              isDark: isDark,
+                              onProcess: () {
+                                setState(() => _currentIndex = 4);
+                              },
+                            );
                           },
                         ),
                         _buildActionItem(
                           title: 'Order Bermasalah',
-                          sub: '$issueTrips Perjalanan terhenti / butuh bantuan',
+                          sub: issueTrips > 0
+                              ? '$issueTrips perjalanan terhenti / butuh bantuan'
+                              : 'Tidak ada order bermasalah saat ini',
                           icon: Icons.warning_amber_rounded,
                           iconBg: Colors.orange.withValues(alpha: 0.15),
                           iconColor: Colors.orange,
@@ -1321,6 +1450,478 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     );
   }
 
+  Widget _buildHeroMetricColumn({
+    required String label,
+    required String value,
+    required Color valueColor,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: _body(const Color(0xFF94A3B8), 10.5, FontWeight.w600),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: 3),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            style: _body(valueColor, 16, FontWeight.w900),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCommissionBreakdownCard({
+    required AdminRevenueSummary summary,
+    required bool isDark,
+    required Color textPrimary,
+    required Color textSecondary,
+    required Color borderColor,
+  }) {
+    final totalComm = math.max(1, summary.totalAdminCommission);
+    final shareUmum = summary.driverUmumCommission / totalComm;
+    final shareKampus = summary.driverKampusCommission / totalComm;
+    final shareFood = summary.foodTitipCommission / totalComm;
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: AdminTheme.cardDecoration(isDark, radius: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildBreakdownRow(
+            title: 'Potongan Driver Umum (15%)',
+            subtitle:
+                '${summary.driverUmumOrders} order · Omzet Rp ${WalletService.formatRupiah(summary.driverUmumGross)}',
+            amount: '+Rp ${WalletService.formatRupiah(summary.driverUmumCommission)}',
+            ratio: summary.totalAdminCommission > 0 ? shareUmum : 0.0,
+            barColor: AdminTheme.primary,
+            textPrimary: textPrimary,
+            textSecondary: textSecondary,
+            isDark: isDark,
+          ),
+          const SizedBox(height: 14),
+          _buildBreakdownRow(
+            title: 'Potongan Driver Mahasiswa (10%)',
+            subtitle:
+                '${summary.driverKampusOrders} order · Omzet Rp ${WalletService.formatRupiah(summary.driverKampusGross)}',
+            amount: '+Rp ${WalletService.formatRupiah(summary.driverKampusCommission)}',
+            ratio: summary.totalAdminCommission > 0 ? shareKampus : 0.0,
+            barColor: const Color(0xFF3B82F6),
+            textPrimary: textPrimary,
+            textSecondary: textSecondary,
+            isDark: isDark,
+          ),
+          const SizedBox(height: 14),
+          _buildBreakdownRow(
+            title: 'Komisi GasMakan & GasTitip (10%)',
+            subtitle:
+                '${summary.foodTitipOrders} order · Omzet Rp ${WalletService.formatRupiah(summary.foodTitipGross)}',
+            amount: '+Rp ${WalletService.formatRupiah(summary.foodTitipCommission)}',
+            ratio: summary.totalAdminCommission > 0 ? shareFood : 0.0,
+            barColor: const Color(0xFFF59E0B),
+            textPrimary: textPrimary,
+            textSecondary: textSecondary,
+            isDark: isDark,
+          ),
+          const SizedBox(height: 16),
+          Divider(color: borderColor, height: 1),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Total Dibayar ke Driver & Merchant',
+                style: _body(textSecondary, 11.5, FontWeight.w600),
+              ),
+              Text(
+                'Rp ${WalletService.formatRupiah(summary.totalPaidToPartners)}',
+                style: _body(textPrimary, 12.5, FontWeight.bold),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Total Bersih Masuk Admin',
+                style: _body(textPrimary, 13, FontWeight.w800),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AdminTheme.heroDark,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '+Rp ${WalletService.formatRupiah(summary.totalAdminCommission)}',
+                  style: _body(AdminTheme.primary, 13, FontWeight.w900),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBreakdownRow({
+    required String title,
+    required String subtitle,
+    required String amount,
+    required double ratio,
+    required Color barColor,
+    required Color textPrimary,
+    required Color textSecondary,
+    required bool isDark,
+  }) {
+    final pctText = '${(ratio * 100).round()}%';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 9,
+              height: 9,
+              decoration: BoxDecoration(
+                color: barColor,
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: _body(textPrimary, 12.5, FontWeight.bold),
+              ),
+            ),
+            Text(
+              amount,
+              style: _body(
+                isDark ? AdminTheme.primary : const Color(0xFF15803D),
+                13,
+                FontWeight.w900,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(
+                subtitle,
+                style: _body(textSecondary, 11, FontWeight.w500),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              pctText,
+              style: _body(textSecondary, 10.5, FontWeight.bold),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(
+            value: ratio.clamp(0.0, 1.0),
+            minHeight: 6,
+            backgroundColor: isDark
+                ? Colors.white.withValues(alpha: 0.08)
+                : const Color(0xFFF1F5F9),
+            valueColor: AlwaysStoppedAnimation<Color>(barColor),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRealtimeActivityChart({
+    required AdminRevenueSummary summary,
+    required bool isDark,
+    required Color textPrimary,
+    required Color textSecondary,
+    required Color borderColor,
+  }) {
+    final bars = summary.chartBars;
+    final maxVal = bars.fold<int>(0, (prev, b) {
+      final v = _chartShowRevenue ? b.adminCommission : b.orderCount;
+      return v > prev ? v : prev;
+    });
+    final totalPeriodVal = bars.fold<int>(
+      0,
+      (sum, b) => sum + (_chartShowRevenue ? b.adminCommission : b.orderCount),
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: AdminTheme.cardDecoration(isDark, radius: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _chartModeChip(
+                label: 'Komisi Admin',
+                active: _chartShowRevenue,
+                isDark: isDark,
+                borderColor: borderColor,
+                textPrimary: textPrimary,
+                onTap: () => setState(() => _chartShowRevenue = true),
+              ),
+              const SizedBox(width: 8),
+              _chartModeChip(
+                label: 'Jumlah Order',
+                active: !_chartShowRevenue,
+                isDark: isDark,
+                borderColor: borderColor,
+                textPrimary: textPrimary,
+                onTap: () => setState(() => _chartShowRevenue = false),
+              ),
+              const Spacer(),
+              Text(
+                _chartShowRevenue
+                    ? 'Rp ${WalletService.formatRupiah(totalPeriodVal)}'
+                    : '$totalPeriodVal order',
+                style: _body(
+                  isDark ? AdminTheme.primary : AdminTheme.onPrimary,
+                  12,
+                  FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          if (bars.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28),
+              child: Center(
+                child: Text(
+                  'Menunggu data transaksi real-time...',
+                  style: _body(textSecondary, 12, FontWeight.w500),
+                ),
+              ),
+            )
+          else
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: bars.map((bucket) {
+                final val = _chartShowRevenue
+                    ? bucket.adminCommission
+                    : bucket.orderCount;
+                final fill = maxVal > 0 ? (val / maxVal) : 0.0;
+                final isPeak = maxVal > 0 && val == maxVal;
+                final topLabel = _chartShowRevenue
+                    ? AdminService.formatShortRupiah(val)
+                    : '$val';
+
+                return Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        val > 0 ? topLabel : '-',
+                        style: _body(
+                          isPeak
+                              ? (isDark ? AdminTheme.primary : AdminTheme.onPrimary)
+                              : textSecondary,
+                          9.5,
+                          isPeak ? FontWeight.w900 : FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 5),
+                      _chartBar(
+                        fill: fill,
+                        isPeak: isPeak,
+                        isDark: isDark,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        bucket.label,
+                        textAlign: TextAlign.center,
+                        style: _body(
+                          isPeak ? textPrimary : textSecondary,
+                          10,
+                          FontWeight.bold,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _chartModeChip({
+    required String label,
+    required bool active,
+    required bool isDark,
+    required Color borderColor,
+    required Color textPrimary,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: active ? AdminTheme.heroDark : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: active ? AdminTheme.primary : borderColor,
+          ),
+        ),
+        child: Text(
+          label,
+          style: _body(
+            active ? AdminTheme.primary : textPrimary,
+            11,
+            FontWeight.bold,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRealtimeTransactionCard(
+    AdminRecentTransaction tx,
+    bool isDark,
+    Color textPrimary,
+    Color textSecondary,
+  ) {
+    final bool isFood =
+        tx.serviceType == 'makan' || tx.serviceType == 'food';
+    final bool isTitip =
+        tx.serviceType == 'titip' || tx.serviceType == 'jastip';
+    final bool isDone =
+        tx.status == 'completed' || tx.status == 'done' || tx.status == 'finished';
+    final bool isCancel =
+        tx.status == 'cancelled' || tx.status == 'canceled';
+
+    final IconData icon = isFood
+        ? Icons.restaurant_rounded
+        : (isTitip ? Icons.shopping_bag_rounded : Icons.two_wheeler_rounded);
+    final Color iconColor = isFood
+        ? const Color(0xFFF97316)
+        : (isTitip ? const Color(0xFF8B5CF6) : AdminTheme.primary);
+    final Color iconBg = isFood || isTitip
+        ? iconColor.withValues(alpha: 0.14)
+        : AdminTheme.heroDark;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: AdminTheme.cardDecoration(isDark, radius: 16),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: iconBg,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: iconColor, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tx.title,
+                  style: TextStyle(
+                    color: textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  tx.subtitle,
+                  style: TextStyle(color: textSecondary, fontSize: 11),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${tx.driverRoleLabel} · ${tx.paymentMethod} · ${tx.timeAgo}',
+                  style: TextStyle(
+                    color: textSecondary.withValues(alpha: 0.85),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                'Rp ${WalletService.formatRupiah(tx.grossAmount)}',
+                style: TextStyle(
+                  color: textPrimary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: isDone
+                      ? AdminTheme.primary.withValues(alpha: isDark ? 0.2 : 0.35)
+                      : (isCancel
+                            ? Colors.redAccent.withValues(alpha: 0.14)
+                            : Colors.blueAccent.withValues(alpha: 0.14)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  isDone
+                      ? '+Rp ${WalletService.formatRupiah(tx.adminCommission)} (${tx.commissionPercent}%)'
+                      : (isCancel ? 'Batal' : 'Aktif'),
+                  style: TextStyle(
+                    color: isDone
+                        ? (isDark ? AdminTheme.primary : AdminTheme.onPrimary)
+                        : (isCancel ? Colors.redAccent : Colors.blueAccent),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHeroChip(
     IconData icon,
     String text, {
@@ -1344,99 +1945,6 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
               fontSize: 11,
               fontWeight: FontWeight.bold,
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLiveActivityCard(
-    Map<String, dynamic> act,
-    bool isDark,
-    Color textPrimary,
-    Color textSecondary,
-  ) {
-    IconData icon;
-    Color iconColor;
-    Color iconBg;
-
-    switch (act['icon']) {
-      case 'food':
-        icon = Icons.restaurant_rounded;
-        iconColor = const Color(0xFFF97316);
-        iconBg = iconColor.withValues(alpha: 0.14);
-        break;
-      case 'jastip':
-        icon = Icons.shopping_bag_rounded;
-        iconColor = const Color(0xFF8B5CF6);
-        iconBg = iconColor.withValues(alpha: 0.14);
-        break;
-      case 'wallet':
-        icon = Icons.account_balance_wallet_rounded;
-        iconColor = const Color(0xFF10B981);
-        iconBg = iconColor.withValues(alpha: 0.14);
-        break;
-      case 'check':
-        icon = Icons.check_circle_rounded;
-        iconColor = const Color(0xFF3B82F6);
-        iconBg = iconColor.withValues(alpha: 0.14);
-        break;
-      default:
-        icon = Icons.two_wheeler_rounded;
-        iconColor = AdminTheme.primary;
-        iconBg = AdminTheme.heroDark;
-    }
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: AdminTheme.cardDecoration(isDark, radius: 16),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: iconBg,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(icon, color: iconColor, size: 20),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  act['title'] ?? '',
-                  style: TextStyle(color: textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  act['desc'] ?? '',
-                  style: TextStyle(color: textSecondary, fontSize: 11),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                act['amount'] ?? '',
-                style: TextStyle(color: textPrimary, fontSize: 12, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                act['time'] ?? '',
-                style: TextStyle(color: textSecondary, fontSize: 10),
-              ),
-            ],
           ),
         ],
       ),
@@ -1583,41 +2091,38 @@ class _AdminHomeScreenState extends State<AdminHomeScreen> {
     );
   }
 
-  Widget _chartLegend(String label, Color color, Color textSec) {
-    return Row(
-      children: [
-        Container(
-          width: 9,
-          height: 9,
-          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3)),
-        ),
-        const SizedBox(width: 6),
-        Text(label, style: _body(textSec, 10.5, FontWeight.bold)),
-      ],
-    );
-  }
-
-  Widget _chartBar(double height, double fill, bool isDark) {
-    final bool isPeak = fill >= 0.95;
+  Widget _chartBar({
+    required double fill,
+    required bool isPeak,
+    required bool isDark,
+  }) {
     final Color barColor = isPeak
         ? AdminTheme.primary
         : (isDark
-            ? AdminTheme.primary.withValues(alpha: 0.42)
+            ? AdminTheme.primary.withValues(alpha: 0.45)
             : AdminTheme.heroDark.withValues(alpha: 0.85));
+    final double barHeight = fill <= 0 ? 6.0 : (fill * 100.0).clamp(12.0, 100.0);
 
     return Container(
-      width: 26,
+      width: 24,
       height: 100,
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withValues(alpha: 0.06) : const Color(0xFFF1F5F9),
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.06)
+            : const Color(0xFFF1F5F9),
         borderRadius: BorderRadius.circular(8),
       ),
       alignment: Alignment.bottomCenter,
-      child: Container(
-        width: 26,
-        height: (height * fill).clamp(10.0, 100.0),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        width: 24,
+        height: barHeight,
         decoration: BoxDecoration(
-          color: barColor,
+          color: fill <= 0
+              ? (isDark
+                  ? Colors.white.withValues(alpha: 0.1)
+                  : const Color(0xFFE2E8F0))
+              : barColor,
           borderRadius: BorderRadius.circular(8),
           boxShadow: isPeak
               ? [

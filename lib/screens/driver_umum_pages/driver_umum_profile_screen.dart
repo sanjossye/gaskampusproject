@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../models/user_model.dart';
+import '../../services/auth_services.dart';
 import '../../services/document_service.dart';
-import '../wallet_screen.dart';
-import '../notifications_screen.dart';
+import '../../widgets/app_popup_dialog.dart';
 import '../login_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
@@ -119,7 +119,27 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
   }
 
   Future<void> _handleLogout() async {
-    await FirebaseAuth.instance.signOut();
+    final confirmed = await AppPopupDialog.showConfirm(
+      context,
+      title: 'Konfirmasi Keluar Akun',
+      message:
+          'Apakah Anda yakin ingin keluar dari akun Driver Umum? Status online akan dinonaktifkan otomatis.',
+      icon: Icons.logout_rounded,
+      confirmText: 'Ya, Keluar',
+      cancelText: 'Batal',
+      isDanger: true,
+    );
+    if (!confirmed || !mounted) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      try {
+        await FirebaseFirestore.instance.collection('users').doc(uid).set({
+          'isOnline': false,
+          'updatedAt': DateTime.now().toIso8601String(),
+        }, SetOptions(merge: true));
+      } catch (_) {}
+    }
+    await AuthService().logout();
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
@@ -345,7 +365,9 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
                           Expanded(
                             child: _buildStatCard(
                               title: 'Rating',
-                              value: _rating.toStringAsFixed(1),
+                              value: _rating > 0
+                                  ? _rating.toStringAsFixed(1)
+                                  : '-',
                               icon: Icons.star,
                               iconColor: Colors.orange,
                               isDark: isDark,
@@ -425,33 +447,6 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
                             textColor: textColor,
                             textMutedColor: textMutedColor,
                             onTap: () => _showEditProfileModal(context, isDark, textColor, textMutedColor, cardBg, borderColor),
-                          ),
-                          _buildMenuItem(
-                            icon: Icons.account_balance_wallet_outlined,
-                            title: 'Dompet & Pendapatan GasPay',
-                            subtitle: 'Cek saldo dan mutasi bagi hasil',
-                            isDark: isDark,
-                            textColor: textColor,
-                            textMutedColor: textMutedColor,
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (context) => WalletScreen(onBack: () => Navigator.pop(context))),
-                              );
-                            },
-                          ),
-                          _buildMenuItem(
-                            icon: Icons.notifications_none_outlined,
-                            title: 'Notifikasi & Pengumuman',
-                            isDark: isDark,
-                            textColor: textColor,
-                            textMutedColor: textMutedColor,
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (context) => const NotificationsScreen()),
-                              );
-                            },
                           ),
                           _buildMenuItem(
                             icon: Icons.local_police_outlined,
@@ -740,12 +735,11 @@ class _DriverUmumProfileScreenState extends State<DriverUmumProfileScreen> {
                                     fileName: 'scaled_IMG_0226.jpg',
                                   );
                                   if (!ctx.mounted) return;
-                                  ScaffoldMessenger.of(ctx).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('KTP berhasil diperbarui ke Firestore users/{uid}/documents/ktp!'),
-                                      behavior: SnackBarBehavior.floating,
-                                      backgroundColor: Colors.green,
-                                    ),
+                                  await AppPopupDialog.showSuccess(
+                                    ctx,
+                                    title: 'Dokumen KTP Diperbarui',
+                                    message:
+                                        'Berkas KTP Driver Umum Anda berhasil diperbarui dan tersimpan di sistem.',
                                   );
                                 }
                               },

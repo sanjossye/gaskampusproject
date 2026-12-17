@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import 'package:flutter/material.dart';
 import '../../main.dart';
+import '../../widgets/app_popup_dialog.dart';
 
 const Color kPrimary       = Color(0xFFC0F637);
 const Color kPrimaryDeep   = Color(0xFF8DBF1A);
@@ -34,7 +36,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _loadingProfile = true;
   String? _ktmUrl;
-  String? _ktmBase64;
+  Uint8List? _ktmBytes;
   bool _loadingKtm = true;
   String? _profileError;
 
@@ -85,9 +87,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final ktmDoc =
             await userRef.collection('documents').doc('ktm').get();
         final base64Data = ktmDoc.data()?['base64'] as String?;
+        Uint8List? decodedBytes;
+        if (base64Data != null && base64Data.isNotEmpty) {
+          try {
+            decodedBytes = base64Decode(base64Data);
+          } catch (_) {
+            decodedBytes = null;
+          }
+        }
         if (!mounted) return;
         setState(() {
-          _ktmBase64 = (base64Data != null && base64Data.isNotEmpty) ? base64Data : null;
+          _ktmBytes = decodedBytes;
           _loadingKtm = false;
         });
       } else if (mounted) {
@@ -177,19 +187,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               if (val.isNotEmpty) {
                 onSave(val);
                 Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    backgroundColor: const Color(0xFF1D2210),
-                    behavior: SnackBarBehavior.floating,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      side: const BorderSide(color: kPrimary),
-                    ),
-                    content: Text(
-                      '$title berhasil diperbarui!',
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                  ),
+                AppPopupDialog.showInfo(
+                  context,
+                  title: 'Berhasil Diperbarui',
+                  message: '$title Anda telah berhasil diperbarui.',
+                  icon: Icons.check_circle_rounded,
+                  accentColor: const Color(0xFF16A34A),
                 );
               }
             },
@@ -242,23 +245,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onPressed: () {
               if (newPass.text.isNotEmpty && newPass.text == confirmPass.text) {
                 Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    backgroundColor: Color(0xFF1D2210),
-                    behavior: SnackBarBehavior.floating,
-                    content: Text(
-                      'Password akun berhasil diubah! 🔒',
-                      style: TextStyle(color: Colors.white),
-                    ),
-                  ),
+                AppPopupDialog.showInfo(
+                  context,
+                  title: 'Password Berhasil Diubah',
+                  message:
+                      'Kata sandi akun GasKampus Anda telah diperbarui. Gunakan kata sandi baru saat login berikutnya.',
+                  icon: Icons.lock_rounded,
+                  accentColor: const Color(0xFF16A34A),
                 );
               } else {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    backgroundColor: Colors.red,
-                    behavior: SnackBarBehavior.floating,
-                    content: Text('Konfirmasi password tidak cocok!'),
-                  ),
+                AppPopupDialog.showInfo(
+                  ctx,
+                  title: 'Konfirmasi Tidak Cocok',
+                  message:
+                      'Password baru dan konfirmasi password harus diisi dan sama persis.',
+                  icon: Icons.error_outline_rounded,
+                  accentColor: Colors.redAccent,
                 );
               }
             },
@@ -513,11 +515,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ts: ts,
                   border: null,
                   onTap: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        behavior: SnackBarBehavior.floating,
-                        content: Text('Izin GPS Kampus aktif & akurat.'),
-                      ),
+                    AppPopupDialog.showInfo(
+                      context,
+                      title: 'Izin Akses Lokasi (GPS)',
+                      message:
+                          'Izin GPS untuk layanan GasKampus saat ini aktif dan akurat di area kampus USU.',
+                      icon: Icons.my_location_rounded,
+                      accentColor: const Color(0xFF16A34A),
                     );
                   },
                 ),
@@ -545,25 +549,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   tp: tp,
                   ts: ts,
                   border: border,
-                  onTap: () {
+                  onTap: () async {
+                    final ok = await AppPopupDialog.showConfirm(
+                      context,
+                      title: 'Bersihkan Cache Aplikasi?',
+                      message:
+                          'Cache sementara sebesar $_cacheSize akan dihapus untuk meringankan memori perangkat tanpa menghapus data akun Anda.',
+                      icon: Icons.cleaning_services_rounded,
+                      confirmText: 'Bersihkan',
+                    );
+                    if (!ok || !context.mounted) return;
+                    final prev = _cacheSize;
                     setState(() => _cacheSize = '0 KB');
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        backgroundColor: const Color(0xFF1D2210),
-                        behavior: SnackBarBehavior.floating,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          side: const BorderSide(color: kPrimary),
-                        ),
-                        content: const Row(
-                          children: [
-                            Icon(Icons.check_circle_rounded, color: kPrimary, size: 20),
-                            SizedBox(width: 10),
-                            Text('Cache 14.8 MB berhasil dibersihkan! 🧹',
-                                style: TextStyle(color: Colors.white)),
-                          ],
-                        ),
-                      ),
+                    await AppPopupDialog.showInfo(
+                      context,
+                      title: 'Cache Berhasil Dibersihkan',
+                      message:
+                          'Penyimpanan sementara sebesar $prev telah dibersihkan.',
+                      icon: Icons.check_circle_rounded,
+                      accentColor: const Color(0xFF16A34A),
                     );
                   },
                 ),
@@ -575,11 +579,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ts: ts,
                   border: null,
                   onTap: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        behavior: SnackBarBehavior.floating,
-                        content: Text('Saat ini Bahasa Indonesia adalah default.'),
-                      ),
+                    AppPopupDialog.showInfo(
+                      context,
+                      title: 'Pengaturan Bahasa Aplikasi',
+                      message:
+                          'Bahasa yang digunakan saat ini adalah Bahasa Indonesia (ID) sebagai bahasa resmi aplikasi GasKampus.',
+                      icon: Icons.language_rounded,
                     );
                   },
                 ),
@@ -639,16 +644,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ],
       );
-    } else if (_ktmBase64 != null) {
+    } else if (_ktmBytes != null) {
       content = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(12),
             child: Image.memory(
-              base64Decode(_ktmBase64!),
+              _ktmBytes!,
               height: 200,
               fit: BoxFit.cover,
+              gaplessPlayback: true,
+              cacheWidth: 640,
               errorBuilder: (context, error, stack) => _ktmPlaceholder(tp, ts, 'Gagal menampilkan gambar KTM.'),
             ),
           ),

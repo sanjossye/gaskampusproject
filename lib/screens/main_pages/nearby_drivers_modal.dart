@@ -93,7 +93,7 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
                 ? LatLng(dLat, dLng)
                 : MapRouteService.defaultKampusCenter;
             final isMhs = role == 'driver_kampus';
-            final ratingVal = (data['rating'] as num?)?.toDouble() ?? 5.0;
+            final ratingVal = (data['rating'] as num?)?.toDouble() ?? 0.0;
             final trips = (data['totalTrips'] as num?)?.toInt() ?? 0;
 
             live.add({
@@ -108,7 +108,7 @@ class _NearbyDriversSheetState extends State<_NearbyDriversSheet>
                   .toString(),
               'plat': (data['vehiclePlate'] ?? profile['vehiclePlate'] ?? '-')
                   .toString(),
-              'rating': (ratingVal > 0 ? ratingVal : 5.0).toStringAsFixed(1),
+              'rating': ratingVal > 0 ? ratingVal.toStringAsFixed(1) : 'Baru',
               'trips': '$trips trip',
               'locationName': 'Gedung Biro Rektor USU',
               'latLng': pos,

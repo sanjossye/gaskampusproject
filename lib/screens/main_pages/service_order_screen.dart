@@ -1,16 +1,24 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import '../../models/voucher_model.dart';
 import '../../services/fare_pricing_service.dart';
+import '../../services/form_draft_store.dart';
 import '../../services/map_route_service.dart';
 import '../../services/notification_service.dart';
+import '../../services/ride_dispatch_service.dart';
+import '../../services/voucher_service.dart';
 import '../../services/wallet_service.dart';
+import '../../widgets/app_popup_dialog.dart';
 import '../../widgets/insufficient_gaspay_sheet.dart';
+import '../../widgets/location_map_picker_screen.dart';
 import '../payment_success_screen.dart';
 import 'food_order_tracking_screen.dart';
+import 'titip_order_tracking_screen.dart';
 import 'topup_modal.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
@@ -57,23 +65,47 @@ class SessionOrderStore {
   /// Pesanan yang berusia >= 30 hari otomatis dihapus dari memori & database Firestore.
   static const int maxRetentionDays = 30;
 
-  static final List<LocalOrderRecord> orders = [];
+  static String? _ownerUid;
+  static final List<LocalOrderRecord> _orders = [];
+
+  /// Pastikan list lokal hanya berisi riwayat milik [uid] yang sedang aktif.
+  static void ensureOwner(String? uid) {
+    if (uid == null || uid.isEmpty) {
+      clearAll();
+      return;
+    }
+    if (_ownerUid != uid) {
+      _ownerUid = uid;
+      _orders.clear();
+    }
+  }
+
+  static List<LocalOrderRecord> get orders {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (_ownerUid != null && uid != null && _ownerUid != uid) {
+      clearAll();
+    }
+    return _orders;
+  }
 
   static bool isOlderThanOneMonth(DateTime createdAt) {
     return DateTime.now().difference(createdAt).inDays >= maxRetentionDays;
   }
 
   static void addOrder(LocalOrderRecord record) {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    ensureOwner(uid);
     purgeOlderThanOneMonthLocal();
-    orders.insert(0, record);
+    _orders.insert(0, record);
   }
 
   static void clearAll() {
-    orders.clear();
+    _ownerUid = null;
+    _orders.clear();
   }
 
   static void purgeOlderThanOneMonthLocal() {
-    orders.removeWhere((o) => isOlderThanOneMonth(o.createdAt));
+    _orders.removeWhere((o) => isOlderThanOneMonth(o.createdAt));
   }
 
   /// Algoritma pembersihan otomatis pesanan yang sudah berusia >= 1 bulan (30 hari)
@@ -209,8 +241,13 @@ class AppNotificationStore {
 class ServiceOrderScreen extends StatefulWidget {
   /// 'makan' atau 'titip'
   final String serviceType;
+  final VoucherModel? initialVoucher;
 
-  const ServiceOrderScreen({super.key, required this.serviceType});
+  const ServiceOrderScreen({
+    super.key,
+    required this.serviceType,
+    this.initialVoucher,
+  });
 
   @override
   State<ServiceOrderScreen> createState() => _ServiceOrderScreenState();
@@ -227,11 +264,17 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
 
   int _selectedPayment = 0;
   bool _loading = false;
+  VoucherModel? _selectedVoucher;
 
   final MapController _mapController = MapController();
   LatLng _studentPos =
       MapRouteService.lastKnownDriverGps?.position ??
       MapRouteService.defaultKampusCenter;
+  LatLng? _originPos;
+  LatLng? _destPos;
+  double _distanceKm = 1.0;
+  List<LatLng> _previewRoutePoints = const [];
+  bool _isMapReady = false;
   String _detectedStreet = 'Kampus USU Medan';
   int _walletBalance = 0;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
@@ -239,8 +282,169 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
   @override
   void initState() {
     super.initState();
+    final targetCat = _isMakan ? 'MAKAN' : 'TITIP';
+    if (widget.initialVoucher != null &&
+        VoucherService.matchesServiceCategory(
+          widget.initialVoucher!,
+          targetCat,
+        )) {
+      _selectedVoucher = widget.initialVoucher;
+    }
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final draft = FormDraftStore.getServiceDraft(uid, widget.serviceType);
+    if (draft != null) {
+      _itemsController.text = draft.items;
+      _vendorController.text = draft.vendor;
+      _originController.text = draft.origin;
+      _destinationController.text = draft.destination;
+      _noteController.text = draft.note;
+      _originPos = draft.originPos;
+      _destPos = draft.destPos;
+      _selectedPayment = draft.selectedPayment.clamp(0, 1);
+    }
+    _itemsController.addListener(_saveDraft);
+    _vendorController.addListener(_saveDraft);
+    _originController.addListener(_saveDraft);
+    _destinationController.addListener(_saveDraft);
+    _noteController.addListener(_saveDraft);
     _initGps();
     _listenWallet();
+  }
+
+  void _saveDraft() {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    FormDraftStore.saveServiceDraft(
+      uid,
+      widget.serviceType,
+      ServiceOrderDraft(
+        items: _itemsController.text,
+        vendor: _vendorController.text,
+        origin: _originController.text,
+        destination: _destinationController.text,
+        note: _noteController.text,
+        originPos: _originPos,
+        destPos: _destPos,
+        selectedPayment: _selectedPayment,
+      ),
+    );
+  }
+
+  int get _voucherDiscount {
+    if (_selectedVoucher == null) return 0;
+    return VoucherService.calculateDiscount(_selectedVoucher!, _estimatedFare);
+  }
+
+  int get _finalPayableFare => math.max(1000, _estimatedFare - _voucherDiscount);
+
+  Future<void> _pickServiceVoucher(
+    Color cardBg,
+    Color tp,
+    Color ts,
+  ) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final cat = _isMakan ? 'MAKAN' : 'TITIP';
+    final list = uid != null
+        ? await VoucherService.fetchUserClaimedVouchers(
+            uid,
+            targetCategory: cat,
+            forceRefresh: true,
+          )
+        : <VoucherModel>[];
+    if (!mounted) return;
+
+    await showDialog(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        backgroundColor: cardBg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          'Pilih Voucher ${_isMakan ? 'Makan' : 'Titip'}',
+          style: _body(tp, 16, FontWeight.bold),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (list.isEmpty)
+                Text(
+                  'Belum ada voucher $cat yang diklaim. Klaim voucher dulu di menu Promo → Promo Menarik.',
+                  style: _body(ts, 12.5, FontWeight.normal, h: 1.4),
+                )
+              else
+                ...list.map((v) {
+                  final err = VoucherService.validateForOrder(
+                    v,
+                    orderAmount: _estimatedFare,
+                    targetCategory: cat,
+                  );
+                  final disc = VoucherService.calculateDiscount(
+                    v,
+                    _estimatedFare,
+                  );
+                  final ok = err == null && disc > 0;
+                  final sel = _selectedVoucher?.id == v.id;
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      Icons.local_offer_rounded,
+                      color: ok ? const Color(0xFF65A30D) : Colors.grey,
+                    ),
+                    title: Text(
+                      '${v.title} (${v.code})',
+                      style: _body(tp, 13, FontWeight.bold),
+                    ),
+                    subtitle: Text(
+                      ok
+                          ? 'Hemat Rp ${WalletService.formatRupiah(disc)}'
+                          : (err ?? 'Belum memenuhi syarat'),
+                      style: _body(
+                        ok ? const Color(0xFF65A30D) : Colors.orange,
+                        11,
+                        FontWeight.w600,
+                      ),
+                    ),
+                    trailing: sel
+                        ? const Icon(Icons.check_circle, color: Color(0xFF65A30D))
+                        : null,
+                    onTap: () {
+                      if (!ok) {
+                        AppPopupDialog.showInfo(
+                          dlgCtx,
+                          title: 'Syarat Voucher Belum Terpenuhi',
+                          message: err ?? 'Minimal transaksi belum terpenuhi.',
+                          icon: Icons.info_outline_rounded,
+                          accentColor: Colors.orange,
+                        );
+                        return;
+                      }
+                      setState(() => _selectedVoucher = v);
+                      Navigator.pop(dlgCtx);
+                    },
+                  );
+                }),
+            ],
+          ),
+        ),
+        actions: [
+          if (_selectedVoucher != null)
+            TextButton(
+              onPressed: () {
+                setState(() => _selectedVoucher = null);
+                Navigator.pop(dlgCtx);
+              },
+              child: const Text(
+                'Lepas',
+                style: TextStyle(color: Colors.redAccent),
+              ),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dlgCtx),
+            child: Text('Tutup', style: TextStyle(color: ts)),
+          ),
+        ],
+      ),
+    );
   }
 
   void _listenWallet() {
@@ -263,13 +467,115 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
     if (!mounted) return;
     setState(() {
       _detectedStreet = street;
-      if (_isMakan && _destinationController.text.trim().isEmpty) {
-        _destinationController.text = street;
-      } else if (!_isMakan && _originController.text.trim().isEmpty) {
-        _originController.text = street;
+      if (_isMakan) {
+        _destPos ??= gps.position;
+        if (_destinationController.text.trim().isEmpty) {
+          _destinationController.text = street;
+        }
+      } else {
+        _originPos ??= gps.position;
+        if (_originController.text.trim().isEmpty) {
+          _originController.text = street;
+        }
       }
     });
+    _recalculateRouteAndFare();
   }
+
+  Future<void> _pickLocationOnMap({required bool isOrigin}) async {
+    FocusScope.of(context).unfocus();
+    final initialPos = isOrigin
+        ? (_originPos ?? _studentPos)
+        : (_destPos ?? _studentPos);
+    final initialAddr = isOrigin
+        ? (_isMakan
+              ? _vendorController.text.trim()
+              : _originController.text.trim())
+        : _destinationController.text.trim();
+
+    final title = _isMakan
+        ? (isOrigin ? 'Lokasi Warung / Kantin' : 'Alamat Pengantaran')
+        : (isOrigin ? 'Alamat Pengambilan Barang' : 'Alamat Tujuan Titipan');
+    final searchHint = _isMakan
+        ? (isOrigin
+              ? 'Cari kafe/warung (mis. Kopken, Mie Gacoan)...'
+              : 'Cari alamat pengantaran...')
+        : (isOrigin
+              ? 'Cari alamat ambil barang (mis. Kopken, Fotokopi)...'
+              : 'Cari alamat tujuan pengantaran...');
+
+    final result = await Navigator.push<PickedLocationResult>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LocationMapPickerScreen(
+          title: title,
+          searchHint: searchHint,
+          confirmLabel: isOrigin
+              ? (_isMakan ? 'Pilih Lokasi Warung' : 'Pilih Alamat Pengambilan')
+              : 'Pilih Alamat Tujuan',
+          initialPosition: initialPos,
+          initialAddress: initialAddr,
+          deviceGpsPosition: _studentPos,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    setState(() {
+      if (isOrigin) {
+        _originPos = result.position;
+        if (_isMakan) {
+          _vendorController.text = result.address;
+        } else {
+          _originController.text = result.address;
+        }
+      } else {
+        _destPos = result.position;
+        _destinationController.text = result.address;
+      }
+    });
+    await _recalculateRouteAndFare();
+  }
+
+  Future<void> _recalculateRouteAndFare() async {
+    final origin = _originPos;
+    final dest = _destPos;
+    if (origin != null && dest != null) {
+      final route = await MapRouteService.fetchRoadRoute(origin, dest);
+      if (!mounted) return;
+      setState(() {
+        _previewRoutePoints = route.points;
+        _distanceKm = math.max(0.8, route.distanceKm);
+      });
+      if (_isMapReady) {
+        try {
+          final pts = <LatLng>[origin, dest, ...route.points];
+          _mapController.fitCamera(
+            CameraFit.bounds(
+              bounds: LatLngBounds.fromPoints(pts),
+              padding: const EdgeInsets.all(28),
+              maxZoom: 16.0,
+            ),
+          );
+        } catch (_) {}
+      }
+      return;
+    }
+
+    final single = dest ?? origin ?? _studentPos;
+    if (!mounted) return;
+    setState(() {
+      _previewRoutePoints = const [];
+      _distanceKm = 1.0;
+    });
+    if (_isMapReady) {
+      try {
+        _mapController.move(single, 15.4);
+      } catch (_) {}
+    }
+  }
+
+  int get _estimatedFare => FarePricingService.calculateMotorFare(_distanceKm);
 
   bool get _isMakan => widget.serviceType == 'makan';
 
@@ -302,11 +608,6 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
       'icon': Icons.account_balance_wallet_rounded,
     },
     {
-      'label': 'QRIS Kampus',
-      'code': 'qris',
-      'icon': Icons.qr_code_scanner_rounded,
-    },
-    {
       'label': 'Tunai (COD)',
       'code': 'cash',
       'icon': Icons.payments_rounded,
@@ -315,6 +616,12 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
 
   @override
   void dispose() {
+    _saveDraft();
+    _itemsController.removeListener(_saveDraft);
+    _vendorController.removeListener(_saveDraft);
+    _originController.removeListener(_saveDraft);
+    _destinationController.removeListener(_saveDraft);
+    _noteController.removeListener(_saveDraft);
     _walletSub?.cancel();
     _itemsController.dispose();
     _vendorController.dispose();
@@ -339,15 +646,13 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
     FocusScope.of(context).unfocus();
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
-    final int calculatedFare = FarePricingService.calculateMotorFare(1.0);
+    final int calculatedFare = _finalPayableFare;
     final String formattedFare = FarePricingService.formatRupiah(calculatedFare);
     final paymentCode =
         _paymentMethods[_selectedPayment]['code'] as String? ?? 'wallet';
     final bool isGasPay = paymentCode == 'wallet';
-    final bool isCash = paymentCode == 'cash';
-    final String paymentLabel = isGasPay
-        ? 'GasPay'
-        : (isCash ? 'Tunai' : 'QRIS');
+    final bool isCash = !isGasPay;
+    final String paymentLabel = isGasPay ? 'GasPay' : 'Tunai';
 
     if (isGasPay && _walletBalance < calculatedFare) {
       await showInsufficientGasPaySheet(
@@ -355,7 +660,7 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
         currentBalance: _walletBalance,
         requiredAmount: calculatedFare,
         onTopUp: () => showTopUpModal(context),
-        onSwitchToCash: () => setState(() => _selectedPayment = 2),
+        onSwitchToCash: () => setState(() => _selectedPayment = 1),
       );
       return;
     }
@@ -403,25 +708,56 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
           walletCharged = true;
         }
 
+        final pickupLatLng = _originPos ?? _studentPos;
+        final destLatLng = _destPos ?? _studentPos;
+        final String initialOrderStatus = _isMakan ? 'pending' : 'searching';
+
         await docRef.set({
           'passengerId': uid,
           'passengerName': passengerName,
           'driverId': null,
           'serviceType': widget.serviceType,
-          'status': 'pending',
+          'status': initialOrderStatus,
+          'rejectedDrivers': <String>[],
           'items': itemsText,
           'originName': _isMakan ? originText : null,
           'originAddress': originText,
           'destinationAddress': destinationText,
+          'pickupLat': pickupLatLng.latitude,
+          'pickupLng': pickupLatLng.longitude,
+          'destLat': destLatLng.latitude,
+          'destLng': destLatLng.longitude,
+          'distanceKm': double.parse(_distanceKm.toStringAsFixed(2)),
           'note': noteText,
           'fareAmount': calculatedFare,
           'deliveryFare': calculatedFare,
           'paymentMethod': paymentLabel,
-          'paymentStatus': isCash ? 'unpaid' : 'paid',
+          'paymentStatus': !isGasPay ? 'unpaid' : 'paid',
           'walletCharged': walletCharged,
           'walletSettled': false,
           'createdAt': now.toIso8601String(),
+          'updatedAt': now.toIso8601String(),
         }).timeout(const Duration(seconds: 10));
+
+        // Untuk GasTitip: langsung dispatch real-time ke Driver Mahasiswa & Driver Umum aktif!
+        if (!_isMakan) {
+          await RideDispatchService().dispatchRideOrder(
+            orderId: docId,
+            pickupPos: pickupLatLng,
+          );
+        }
+
+        if (_selectedVoucher != null && _voucherDiscount > 0) {
+          await VoucherService.redeemVoucher(
+            uid: uid,
+            voucher: _selectedVoucher!,
+            savedAmount: _voucherDiscount,
+            serviceLabel: _isMakan ? 'GasMakan' : 'GasTitip',
+            note: '$itemsText → $destinationText',
+            orderId: docId,
+          );
+          if (mounted) setState(() => _selectedVoucher = null);
+        }
       }
     } on InsufficientBalanceException catch (e) {
       if (!mounted) return;
@@ -431,7 +767,7 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
         currentBalance: e.currentBalance,
         requiredAmount: e.requiredAmount,
         onTopUp: () => showTopUpModal(context),
-        onSwitchToCash: () => setState(() => _selectedPayment = 2),
+        onSwitchToCash: () => setState(() => _selectedPayment = 1),
       );
       return;
     } catch (e) {
@@ -450,16 +786,15 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
       }
       if (!mounted) return;
       setState(() => _loading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal membuat pesanan: $e'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Membuat Pesanan',
+        message: 'Pesanan tidak dapat diproses saat ini: $e',
       );
       return;
     }
 
+    FormDraftStore.clearServiceDraft(widget.serviceType);
     SessionOrderStore.addOrder(
       LocalOrderRecord(
         id: docId,
@@ -468,7 +803,7 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
         originAddress: originText,
         destinationAddress: destinationText,
         note: noteText,
-        status: 'pending',
+        status: _isMakan ? 'pending' : 'searching',
         price: formattedFare,
         createdAt: now,
       ),
@@ -483,7 +818,7 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
     if (!mounted) return;
     setState(() => _loading = false);
     if (_isMakan) {
-      await Navigator.of(context).push(
+      await Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           builder: (_) => FoodOrderTrackingScreen(
             orderId: docId,
@@ -497,8 +832,10 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
           ),
         ),
       );
-      if (!mounted) return;
+      return;
     } else {
+      // PENTING: PaymentSuccessScreen sudah memanggil Navigator.pop() sekali di _finish().
+      // Jangan tambahkan onDone: () => Navigator.pop() agar tidak double-pop (layar putih)!
       await Navigator.of(context).push(
         MaterialPageRoute(
           fullscreenDialog: true,
@@ -523,13 +860,30 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
                   'Rp ${WalletService.formatRupiah(remainingBalance)}',
                 ),
             ],
-            onDone: () => Navigator.of(context).pop(),
           ),
         ),
       );
       if (!mounted) return;
+      // Langsung ganti ke layar Lacak GasTitip agar mahasiswa melihat progres driver real-time
+      // dan saat kembali dari pelacakan langsung mendarat dengan aman di Beranda.
+      await Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => TitipOrderTrackingScreen(
+            orderId: docId,
+            itemsSummary: itemsText,
+            originAddress: originText,
+            destinationAddress: destinationText,
+            totalLabel: formattedFare,
+            paymentMethod: paymentLabel,
+            initialPaymentStatus: isCash ? 'unpaid' : 'paid',
+            initialStatus: 'searching',
+            pickupLatLng: _originPos ?? _studentPos,
+            destLatLng: _destPos ?? _studentPos,
+          ),
+        ),
+      );
+      return;
     }
-    Navigator.pop(context, true);
   }
 
   @override
@@ -614,11 +968,11 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
             ),
             const SizedBox(height: 16),
 
-            // Peta Lokasi Live Kampus USU Medan
+            // Peta Lokasi Live Kampus USU Medan (menampilkan titik asal, tujuan & rute)
             ClipRRect(
               borderRadius: BorderRadius.circular(18),
               child: SizedBox(
-                height: 165,
+                height: 175,
                 width: double.infinity,
                 child: Stack(
                   children: [
@@ -626,47 +980,95 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
                       child: GasKampusLiveMap(
                         mapController: _mapController,
                         mapStyle: GasMapStyle.street,
-                        initialCenter: _studentPos,
+                        initialCenter: _destPos ?? _originPos ?? _studentPos,
                         initialZoom: 15.0,
+                        onMapReady: () {
+                          _isMapReady = true;
+                          _recalculateRouteAndFare();
+                        },
+                        polylines: [
+                          if (_previewRoutePoints.length >= 2)
+                            Polyline(
+                              points: _previewRoutePoints,
+                              color: kPrimary,
+                              strokeWidth: 5.0,
+                              borderStrokeWidth: 1.5,
+                              borderColor: kBgDark,
+                            ),
+                        ],
                         markers: [
-                          MapRouteService.buildPlacePinMarker(
-                            point: _studentPos,
-                            label: _detectedStreet,
-                            color: accent,
-                            icon: _isMakan
-                                ? Icons.restaurant_rounded
-                                : Icons.shopping_bag_rounded,
-                          ),
+                          if (_originPos != null)
+                            MapRouteService.buildPlacePinMarker(
+                              point: _originPos!,
+                              label: _isMakan ? 'Warung / Kantin' : 'Ambil Barang',
+                              color: accent,
+                              icon: _isMakan
+                                  ? Icons.storefront_rounded
+                                  : Icons.inventory_2_rounded,
+                            ),
+                          if (_destPos != null)
+                            MapRouteService.buildPlacePinMarker(
+                              point: _destPos!,
+                              label: 'Tujuan Antar',
+                              color: const Color(0xFF16A34A),
+                              icon: Icons.flag_rounded,
+                            ),
+                          if (_originPos == null && _destPos == null)
+                            MapRouteService.buildPlacePinMarker(
+                              point: _studentPos,
+                              label: _detectedStreet,
+                              color: accent,
+                              icon: _isMakan
+                                  ? Icons.restaurant_rounded
+                                  : Icons.shopping_bag_rounded,
+                            ),
                         ],
                       ),
                     ),
                     Positioned(
                       top: 10,
                       left: 10,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: kBgDark.withValues(alpha: 0.88),
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.gps_fixed, color: kPrimary, size: 12),
-                            const SizedBox(width: 5),
-                            Text(
-                              'Titik GPS: $_detectedStreet',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.bold,
+                      right: 10,
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: kBgDark.withValues(alpha: 0.88),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.gps_fixed,
+                                    color: kPrimary,
+                                    size: 12,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      _originPos != null && _destPos != null
+                                          ? 'Jarak ${_distanceKm.toStringAsFixed(1)} km · ${FarePricingService.formatRupiah(_estimatedFare)}'
+                                          : 'Titik GPS: $_detectedStreet',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -733,10 +1135,10 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
             const SizedBox(height: 16),
 
             if (_isMakan) ...[
-              // Untuk Makan: Alamat Pengantaran + Lokasi Kantin/Warung
+              // Untuk Makan Manual: Pilih Alamat Pengantaran & Warung/Kantin lewat Peta
               _buildField(
                 label: 'Alamat Pengantaran',
-                hint: 'Contoh: Gedung Fakultas Teknik Lt. 2 / Asrama Blok C',
+                hint: 'Ketik alamat atau pilih titik lewat peta',
                 icon: Icons.location_on_outlined,
                 iconColor: accent,
                 controller: _destinationController,
@@ -745,25 +1147,29 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
                 textPrimary: textPrimary,
                 textSecondary: textSecondary,
                 maxLines: 2,
+                onPickMap: () => _pickLocationOnMap(isOrigin: false),
+                mapButtonLabel: 'Pilih di Peta',
               ),
               const SizedBox(height: 16),
               _buildField(
-                label: 'Nama Warung / Kantin (Opsional)',
-                hint: 'Contoh: Kantin Pusat Lt. 2 / Warung Bunda',
+                label: 'Lokasi Warung / Kantin (Opsional)',
+                hint: 'Contoh: Kopken Dr. Mansyur / Kantin Pusat USU',
                 icon: Icons.storefront_outlined,
-                iconColor: textSecondary,
+                iconColor: accent,
                 controller: _vendorController,
                 cardBg: cardBg,
                 border: border,
                 textPrimary: textPrimary,
                 textSecondary: textSecondary,
                 isRequired: false,
+                onPickMap: () => _pickLocationOnMap(isOrigin: true),
+                mapButtonLabel: 'Pilih di Peta',
               ),
             ] else ...[
-              // Untuk Titip: Dari Alamat Mana + Alamat Tujuan Pengantaran
+              // Untuk Titip: Dari Alamat Mana & Alamat Tujuan bisa dipilih lewat Peta
               _buildField(
                 label: 'Dari Alamat Mana (Lokasi Pengambilan)',
-                hint: 'Contoh: Gedung A Lantai 1, Lobby / Fotokopi Kampus',
+                hint: 'Pilih lokasi ambil barang lewat peta atau ketik alamat',
                 icon: Icons.my_location_rounded,
                 iconColor: accent,
                 controller: _originController,
@@ -772,20 +1178,23 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
                 textPrimary: textPrimary,
                 textSecondary: textSecondary,
                 maxLines: 2,
+                onPickMap: () => _pickLocationOnMap(isOrigin: true),
+                mapButtonLabel: 'Pilih di Peta',
               ),
               const SizedBox(height: 16),
               _buildField(
-                label: 'Alamat Tujuan Pengantaran (Opsional)',
-                hint: 'Contoh: Perpustakaan Kampus, Meja Resepsionis',
+                label: 'Alamat Tujuan Pengantaran',
+                hint: 'Pilih alamat tujuan lewat peta atau ketik alamat',
                 icon: Icons.location_on_outlined,
-                iconColor: textSecondary,
+                iconColor: const Color(0xFF16A34A),
                 controller: _destinationController,
                 cardBg: cardBg,
                 border: border,
                 textPrimary: textPrimary,
                 textSecondary: textSecondary,
-                isRequired: false,
                 maxLines: 2,
+                onPickMap: () => _pickLocationOnMap(isOrigin: false),
+                mapButtonLabel: 'Pilih di Peta',
               ),
             ],
             const SizedBox(height: 16),
@@ -877,7 +1286,45 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
                 );
               }),
             ),
-            const SizedBox(height: 28),
+            const SizedBox(height: 16),
+
+            // Voucher Layanan (Makan / Titip)
+            InkWell(
+              onTap: () => _pickServiceVoucher(cardBg, textPrimary, textSecondary),
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: _selectedVoucher != null
+                      ? kPrimary.withValues(alpha: 0.16)
+                      : cardBg,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: _selectedVoucher != null ? kPrimary : border,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.local_offer_rounded,
+                      color: Color(0xFF65A30D),
+                      size: 18,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _selectedVoucher != null
+                            ? '${_selectedVoucher!.title} (-Rp ${WalletService.formatRupiah(_voucherDiscount)})'
+                            : 'Gunakan Voucher ${_isMakan ? 'Makan' : 'Titip'} (Voucher Saya)',
+                        style: _body(textPrimary, 12.5, FontWeight.bold),
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, color: textSecondary),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
 
             // Tombol Submit
             SizedBox(
@@ -909,7 +1356,9 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
                         ),
                       )
                     : Text(
-                        _isMakan ? 'Pesan Makan Sekarang' : 'Kirim Titipan',
+                        _isMakan
+                            ? 'Pesan Makan · ${FarePricingService.formatRupiah(_finalPayableFare)}'
+                            : 'Kirim Titipan · ${FarePricingService.formatRupiah(_finalPayableFare)}',
                         style: _body(
                           const Color(0xFF0F172A),
                           15,
@@ -942,11 +1391,40 @@ class _ServiceOrderScreenState extends State<ServiceOrderScreen> {
     required Color textSecondary,
     bool isRequired = true,
     int maxLines = 1,
+    VoidCallback? onPickMap,
+    String mapButtonLabel = 'Pilih di Peta',
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: _body(textPrimary, 14, FontWeight.w600)),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(label, style: _body(textPrimary, 14, FontWeight.w600)),
+            ),
+            if (onPickMap != null)
+              TextButton.icon(
+                onPressed: onPickMap,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: kPrimary.withValues(alpha: 0.22),
+                  foregroundColor: textPrimary,
+                  shape: const StadiumBorder(),
+                ),
+                icon: const Icon(Icons.map_rounded, size: 15),
+                label: Text(
+                  mapButtonLabel,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+          ],
+        ),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),

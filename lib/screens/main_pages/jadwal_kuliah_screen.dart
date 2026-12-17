@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../../widgets/app_popup_dialog.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kPrimaryDeep = Color(0xFF8DBF1A);
@@ -92,12 +93,42 @@ class CourseScheduleItem {
 /// Penyimpanan sesi lokal jadwal kuliah agar jadwal yang baru diisi saat
 /// registrasi atau ditambah di aplikasi langsung tampil seketika (real-time + offline-safe).
 class StudentScheduleStore {
+  static String? _ownerUid;
+
   static final ValueNotifier<List<CourseScheduleItem>> schedulesNotifier =
       ValueNotifier<List<CourseScheduleItem>>([]);
 
-  static List<CourseScheduleItem> get items => schedulesNotifier.value;
+  static String? get ownerUid => _ownerUid;
 
-  static void setSchedules(List<CourseScheduleItem> list) {
+  static List<CourseScheduleItem> get items {
+    final currentUid = FirebaseAuth.instance.currentUser?.uid;
+    if (_ownerUid != null && currentUid != null && _ownerUid != currentUid) {
+      clear();
+    }
+    return schedulesNotifier.value;
+  }
+
+  /// Pastikan store hanya menyimpan jadwal milik [uid] yang sedang login.
+  /// Jika akun berganti, data sesi lokal milik akun sebelumnya langsung dibersihkan.
+  static void ensureOwner(String? uid) {
+    if (uid == null || uid.isEmpty) {
+      clear();
+      return;
+    }
+    if (_ownerUid != uid) {
+      _ownerUid = uid;
+      schedulesNotifier.value = const [];
+    }
+  }
+
+  static void clear() {
+    _ownerUid = null;
+    schedulesNotifier.value = const [];
+  }
+
+  static void setSchedules(List<CourseScheduleItem> list, {String? ownerUid}) {
+    final uid = ownerUid ?? FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) _ownerUid = uid;
     final sorted = List<CourseScheduleItem>.from(list)
       ..sort((a, b) {
         final cmpDay = a.dayOfWeek.compareTo(b.dayOfWeek);
@@ -107,15 +138,19 @@ class StudentScheduleStore {
     schedulesNotifier.value = sorted;
   }
 
-  static void addSchedule(CourseScheduleItem item) {
+  static void addSchedule(CourseScheduleItem item, {String? ownerUid}) {
+    final uid = ownerUid ?? FirebaseAuth.instance.currentUser?.uid;
+    ensureOwner(uid);
     final updated = [...schedulesNotifier.value, item];
-    setSchedules(updated);
+    setSchedules(updated, ownerUid: uid);
   }
 
-  static void removeSchedule(String id) {
+  static void removeSchedule(String id, {String? ownerUid}) {
+    final uid = ownerUid ?? FirebaseAuth.instance.currentUser?.uid;
+    ensureOwner(uid);
     final updated =
         schedulesNotifier.value.where((e) => e.id != id).toList();
-    setSchedules(updated);
+    setSchedules(updated, ownerUid: uid);
   }
 }
 
@@ -431,16 +466,28 @@ class MahasiswaScheduleSection extends StatefulWidget {
 class _MahasiswaScheduleSectionState extends State<MahasiswaScheduleSection> {
   /// 0 = Semua Hari, 1 = Senin .. 5 = Jumat
   int _selectedDayFilter = 0;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _schedulesStream;
 
   @override
   void initState() {
     super.initState();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    StudentScheduleStore.ensureOwner(uid);
+    if (uid != null) {
+      _schedulesStream = FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('schedules')
+          .snapshots()
+          .asBroadcastStream();
+    }
     _syncUserDocSchedules();
   }
 
   Future<void> _syncUserDocSchedules() async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
+    StudentScheduleStore.ensureOwner(uid);
     try {
       final doc = await FirebaseFirestore.instance
           .collection('users')
@@ -464,10 +511,7 @@ class _MahasiswaScheduleSectionState extends State<MahasiswaScheduleSection> {
           }
         }
         if (parsed.isNotEmpty) {
-          StudentScheduleStore.setSchedules([
-            ...StudentScheduleStore.items,
-            ...parsed,
-          ]);
+          StudentScheduleStore.setSchedules(parsed, ownerUid: uid);
         }
       }
     } catch (_) {}
@@ -480,16 +524,9 @@ class _MahasiswaScheduleSectionState extends State<MahasiswaScheduleSection> {
     final ts = isDark ? const Color(0xFF8A9E70) : const Color(0xFF6B7A5A);
     final cardBg = isDark ? kCardDark : kCardLight;
     final border = isDark ? kBorderDark : kBorderLight;
-    final uid = FirebaseAuth.instance.currentUser?.uid;
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: uid != null
-          ? FirebaseFirestore.instance
-                .collection('users')
-                .doc(uid)
-                .collection('schedules')
-                .snapshots()
-          : null,
+      stream: _schedulesStream,
       builder: (context, snapshot) {
         return ValueListenableBuilder<List<CourseScheduleItem>>(
           valueListenable: StudentScheduleStore.schedulesNotifier,
@@ -1005,6 +1042,22 @@ class JadwalKuliahScreen extends StatefulWidget {
 
 class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
   int _selectedDay = 0; // 0 = Semua Hari, 1..5 = Senin..Jumat
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _schedulesStream;
+
+  @override
+  void initState() {
+    super.initState();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    StudentScheduleStore.ensureOwner(uid);
+    if (uid != null) {
+      _schedulesStream = FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('schedules')
+          .snapshots()
+          .asBroadcastStream();
+    }
+  }
 
   Future<void> _handleAddSchedule() async {
     final added = await showDialog<CourseScheduleItem>(
@@ -1015,9 +1068,9 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
     );
     if (added == null) return;
 
-    StudentScheduleStore.addSchedule(added);
-
     final uid = FirebaseAuth.instance.currentUser?.uid;
+    StudentScheduleStore.addSchedule(added, ownerUid: uid);
+
     if (uid != null) {
       try {
         await FirebaseFirestore.instance
@@ -1032,20 +1085,18 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
     }
 
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Jadwal "${added.courseName}" (${added.dayName}) berhasil ditambahkan!',
-          ),
-          backgroundColor: Colors.green,
-        ),
+      await AppPopupDialog.showSuccess(
+        context,
+        title: 'Jadwal Kuliah Ditambahkan',
+        message:
+            'Jadwal "${added.courseName}" (${added.dayName}) berhasil disimpan.',
       );
     }
   }
 
   Future<void> _handleDeleteSchedule(CourseScheduleItem item) async {
-    StudentScheduleStore.removeSchedule(item.id);
     final uid = FirebaseAuth.instance.currentUser?.uid;
+    StudentScheduleStore.removeSchedule(item.id, ownerUid: uid);
     if (uid != null && !item.id.startsWith('sched_')) {
       try {
         await FirebaseFirestore.instance
@@ -1066,7 +1117,6 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
     final ts = isDark ? const Color(0xFF8A9E70) : const Color(0xFF6B7A5A);
     final cardBg = isDark ? kCardDark : kCardLight;
     final border = isDark ? kBorderDark : kBorderLight;
-    final uid = FirebaseAuth.instance.currentUser?.uid;
 
     return Scaffold(
       backgroundColor: bg,
@@ -1108,13 +1158,7 @@ class _JadwalKuliahScreenState extends State<JadwalKuliahScreen> {
         ],
       ),
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: uid != null
-            ? FirebaseFirestore.instance
-                  .collection('users')
-                  .doc(uid)
-                  .collection('schedules')
-                  .snapshots()
-            : null,
+        stream: _schedulesStream,
         builder: (context, snapshot) {
           return ValueListenableBuilder<List<CourseScheduleItem>>(
             valueListenable: StudentScheduleStore.schedulesNotifier,

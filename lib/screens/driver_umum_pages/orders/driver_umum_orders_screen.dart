@@ -24,6 +24,7 @@ class DriverUmumOrdersScreen extends StatefulWidget {
 class _DriverUmumOrdersScreenState extends State<DriverUmumOrdersScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _ordersStream;
   LatLng _devicePos = MapRouteService.lastKnownDriverGps?.position ??
       MapRouteService.defaultDriverSpawn;
 
@@ -31,6 +32,14 @@ class _DriverUmumOrdersScreenState extends State<DriverUmumOrdersScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _ordersStream = FirebaseFirestore.instance
+          .collection('orders')
+          .where('driverId', isEqualTo: uid)
+          .snapshots()
+          .asBroadcastStream();
+    }
     _loadDeviceGps();
   }
 
@@ -93,7 +102,6 @@ class _DriverUmumOrdersScreenState extends State<DriverUmumOrdersScreen>
         .toLowerCase();
     if (raw.contains('makan') || raw.contains('food')) return 'GasFood';
     if (raw.contains('titip')) return 'GasTitip';
-    if (raw.contains('car') || raw.contains('mobil')) return 'GasCar';
     return 'GasRide';
   }
 
@@ -119,18 +127,12 @@ class _DriverUmumOrdersScreenState extends State<DriverUmumOrdersScreen>
     final textColor = isDark ? const Color(0xFFF1F5F9) : const Color(0xFF0F172A);
     final borderColor =
         isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0);
-    final uid = FirebaseAuth.instance.currentUser?.uid;
 
     return Container(
       color: bgColor,
       child: SafeArea(
         child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: uid != null
-              ? FirebaseFirestore.instance
-                  .collection('orders')
-                  .where('driverId', isEqualTo: uid)
-                  .snapshots()
-              : const Stream.empty(),
+          stream: _ordersStream ?? const Stream.empty(),
           builder: (context, snapshot) {
             final allOrders = (snapshot.data?.docs ?? []).map((d) {
               final map = Map<String, dynamic>.from(d.data());
@@ -228,7 +230,7 @@ class _DriverUmumOrdersScreenState extends State<DriverUmumOrdersScreen>
 
                 // Main Content Area
                 Expanded(
-                  child: uid == null
+                  child: _ordersStream == null
                       ? _buildEmptyState(
                           isDark: isDark,
                           icon: Icons.lock_outline_rounded,
@@ -486,6 +488,13 @@ class _DriverUmumOrdersScreenState extends State<DriverUmumOrdersScreen>
                           passengerId: (order['passengerId'] ?? '').toString(),
                           initiallyArrived: currentStatus == 'arrived',
                           initialStatus: currentStatus,
+                          serviceType:
+                              (order['serviceType'] ?? 'antar').toString(),
+                          itemsDescription:
+                              (order['items'] ?? '').toString().trim().isEmpty
+                                  ? null
+                                  : (order['items'] ?? '').toString().trim(),
+                          driverRole: 'driver_umum',
                         ),
                       ),
                     );

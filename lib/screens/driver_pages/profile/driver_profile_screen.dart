@@ -1,11 +1,13 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../../../main.dart';
 import '../../../models/user_model.dart';
+import '../../../services/auth_services.dart';
 import '../../../services/zone_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 import '../../login_screen.dart';
-import '../../notifications_screen.dart';
-import '../../wallet_screen.dart';
+import '../../main_pages/jadwal_kuliah_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 
@@ -19,6 +21,21 @@ class DriverProfileScreen extends StatefulWidget {
 }
 
 class _DriverProfileScreenState extends State<DriverProfileScreen> {
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _userStream;
+
+  @override
+  void initState() {
+    super.initState();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _userStream = FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .snapshots()
+          .asBroadcastStream();
+    }
+  }
+
   void _showEditVehicleModal(
     BuildContext context, {
     required String currentName,
@@ -162,15 +179,12 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
     final textMutedColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
     final cardBg = isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC);
     final borderColor = isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0);
-    final uid = FirebaseAuth.instance.currentUser?.uid;
 
     return Container(
       color: bgColor,
       child: SafeArea(
         child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: uid != null
-              ? FirebaseFirestore.instance.collection('users').doc(uid).snapshots()
-              : const Stream.empty(),
+          stream: _userStream ?? const Stream.empty(),
           builder: (context, snapshot) {
             final data = snapshot.data?.data() ?? {};
             final profile = (data['driverProfile'] as Map<String, dynamic>?) ?? {};
@@ -452,6 +466,24 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                                 ),
                               ),
                               _buildMenuItem(
+                                icon: Icons.calendar_month_outlined,
+                                title: 'Kelola Jadwal Kuliah (One-Way)',
+                                subtitle:
+                                    'Atur jadwal Senin–Jumat untuk rekomendasi jam narik',
+                                isDark: isDark,
+                                textColor: textColor,
+                                textMutedColor: textMutedColor,
+                                onTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          const JadwalKuliahScreen(),
+                                    ),
+                                  );
+                                },
+                              ),
+                              _buildMenuItem(
                                 icon: Icons.two_wheeler_outlined,
                                 title: 'Edit Profil & Data Motor',
                                 subtitle:
@@ -470,34 +502,20 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                                 ),
                               ),
                               _buildMenuItem(
-                                icon: Icons.notifications_none_outlined,
-                                title: 'Notifikasi & Pesan',
+                                icon: isDark
+                                    ? Icons.light_mode_outlined
+                                    : Icons.dark_mode_outlined,
+                                title: 'Mode Tampilan',
+                                subtitle: isDark
+                                    ? 'Tema Gelap Aktif · Ketuk untuk Terang'
+                                    : 'Tema Terang Aktif · Ketuk untuk Gelap',
                                 isDark: isDark,
                                 textColor: textColor,
                                 textMutedColor: textMutedColor,
                                 onTap: () {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (context) => const NotificationsScreen(),
-                                    ),
-                                  );
-                                },
-                              ),
-                              _buildMenuItem(
-                                icon: Icons.account_balance_wallet_outlined,
-                                title: 'Dompet & Tarik Tunai',
-                                isDark: isDark,
-                                textColor: textColor,
-                                textMutedColor: textMutedColor,
-                                onTap: () {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (context) =>
-                                          WalletScreen(onBack: () => Navigator.pop(context)),
-                                    ),
-                                  );
+                                  themeNotifier.value = isDark
+                                      ? ThemeMode.light
+                                      : ThemeMode.dark;
                                 },
                               ),
                             ],
@@ -509,7 +527,32 @@ class _DriverProfileScreenState extends State<DriverProfileScreen> {
                           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
                           child: InkWell(
                             onTap: () async {
-                              await FirebaseAuth.instance.signOut();
+                              final confirmed = await AppPopupDialog.showConfirm(
+                                context,
+                                title: 'Konfirmasi Keluar Akun',
+                                message:
+                                    'Apakah Anda yakin ingin keluar dari akun Driver Mahasiswa? Status narik akan dinonaktifkan otomatis.',
+                                icon: Icons.logout_rounded,
+                                confirmText: 'Ya, Keluar',
+                                cancelText: 'Batal',
+                                isDanger: true,
+                              );
+                              if (!confirmed || !context.mounted) return;
+                              final currentUid =
+                                  FirebaseAuth.instance.currentUser?.uid;
+                              if (currentUid != null) {
+                                try {
+                                  await FirebaseFirestore.instance
+                                      .collection('users')
+                                      .doc(currentUid)
+                                      .set({
+                                        'isOnline': false,
+                                        'updatedAt':
+                                            DateTime.now().toIso8601String(),
+                                      }, SetOptions(merge: true));
+                                } catch (_) {}
+                              }
+                              await AuthService().logout();
                               if (!context.mounted) return;
                               Navigator.pushAndRemoveUntil(
                                 context,

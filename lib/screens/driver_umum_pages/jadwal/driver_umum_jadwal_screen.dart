@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../../../services/driver_shift_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kPrimaryDeep = Color(0xFF65A30D);
@@ -27,6 +28,7 @@ class _DriverUmumJadwalScreenState extends State<DriverUmumJadwalScreen> {
   late int _viewYear;
   bool _isCalendarExpanded = false;
   Timer? _clockTimer;
+  Stream<DriverScheduleState>? _shiftStream;
 
   static const List<String> _monthNames = [
     '',
@@ -76,6 +78,7 @@ class _DriverUmumJadwalScreenState extends State<DriverUmumJadwalScreen> {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid != null) {
       DriverShiftService.ensureInitialized(uid);
+      _shiftStream = DriverShiftService.streamSchedule(uid).asBroadcastStream();
     }
 
     // Refresh otomatis setiap 30 detik agar status shift & jam online live mengikuti jam sekarang
@@ -190,27 +193,25 @@ class _DriverUmumJadwalScreenState extends State<DriverUmumJadwalScreen> {
                           ),
                         ),
                         onPressed: () async {
-                          final messenger = ScaffoldMessenger.of(context);
                           Navigator.pop(ctx);
                           try {
                             await DriverShiftService.setWeeklyTargetHours(
                               uid,
                               selectedTarget,
                             );
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Target mingguan diperbarui menjadi $selectedTarget jam.',
-                                ),
-                                backgroundColor: kPrimaryDeep,
-                              ),
+                            if (!context.mounted) return;
+                            await AppPopupDialog.showSuccess(
+                              context,
+                              title: 'Target Mingguan Diperbarui',
+                              message:
+                                  'Target jam online mingguan Anda berhasil diperbarui menjadi $selectedTarget jam.',
                             );
                           } catch (e) {
-                            messenger.showSnackBar(
-                              SnackBar(
-                                content: Text('Gagal menyimpan target: $e'),
-                                backgroundColor: Colors.red,
-                              ),
+                            if (!context.mounted) return;
+                            await AppPopupDialog.showError(
+                              context,
+                              title: 'Gagal Menyimpan Target',
+                              message: 'Terjadi kendala saat menyimpan target: $e',
                             );
                           }
                         },
@@ -354,20 +355,18 @@ class _DriverUmumJadwalScreenState extends State<DriverUmumJadwalScreen> {
                           final startMins = startTime.hour * 60 + startTime.minute;
                           final endMins = endTime.hour * 60 + endTime.minute;
                           if (title.isEmpty || zone.isEmpty) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Nama shift dan zona wajib diisi.'),
-                                backgroundColor: Colors.red,
-                              ),
+                            await AppPopupDialog.showWarning(
+                              sheetCtx,
+                              title: 'Data Belum Lengkap',
+                              message: 'Nama shift dan zona target wajib diisi.',
                             );
                             return;
                           }
                           if (endMins <= startMins) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Jam selesai harus setelah jam mulai.'),
-                                backgroundColor: Colors.red,
-                              ),
+                            await AppPopupDialog.showWarning(
+                              sheetCtx,
+                              title: 'Jam Shift Tidak Valid',
+                              message: 'Jam selesai harus lebih akhir daripada jam mulai.',
                             );
                             return;
                           }
@@ -425,9 +424,7 @@ class _DriverUmumJadwalScreenState extends State<DriverUmumJadwalScreen> {
       color: bgColor,
       child: SafeArea(
         child: StreamBuilder<DriverScheduleState>(
-          stream: uid != null
-              ? DriverShiftService.streamSchedule(uid)
-              : Stream.value(DriverScheduleState.defaults(now)),
+          stream: _shiftStream ?? Stream.value(DriverScheduleState.defaults(now)),
           builder: (context, snapshot) {
             final state = snapshot.data ?? DriverScheduleState.defaults(now);
             final onlineText = state.formattedOnlineDuration(now);

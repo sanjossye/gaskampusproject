@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../services/fare_pricing_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
 import '../admin_theme.dart';
 
 const Color kPrimary = AdminTheme.primary;
@@ -104,17 +105,15 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
 
   Future<void> _saveTiers() async {
     setState(() => _isSaving = true);
-    final messenger = ScaffoldMessenger.of(context);
 
     try {
       final rawDiscount = int.tryParse(_tier1DiscountController.text.trim());
       if (rawDiscount == null || rawDiscount < 0 || rawDiscount > 90) {
         setState(() => _isSaving = false);
-        messenger.showSnackBar(
-          const SnackBar(
-            content: Text('Diskon Tier 1 (Searah) harus berupa angka antara 0–90%.'),
-            backgroundColor: Colors.red,
-          ),
+        await AppPopupDialog.showWarning(
+          context,
+          title: 'Diskon Tidak Valid',
+          message: 'Diskon Tier 1 (Searah) harus berupa angka antara 0–90%.',
         );
         return;
       }
@@ -152,28 +151,27 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
           _currentTiers = updatedList;
           _isSaving = false;
         });
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(
-              '✓ Tarif ojek (1 km = ${FarePricingService.formatRupiah(perKmVal)}) berhasil diterapkan ke seluruh akun!',
-            ),
-            backgroundColor: const Color(0xFF2E7D32),
-          ),
+        await AppPopupDialog.showSuccess(
+          context,
+          title: 'Tarif Berhasil Diterapkan',
+          message:
+              'Tarif ojek (1 km = ${FarePricingService.formatRupiah(perKmVal)}) telah disimpan dan berlaku untuk seluruh akun.',
         );
-        Navigator.pop(context);
+        if (mounted) Navigator.pop(context);
       }
     } catch (e) {
       if (mounted) {
         setState(() => _isSaving = false);
-        messenger.showSnackBar(
-          SnackBar(content: Text('Gagal menyimpan tarif: $e'), backgroundColor: Colors.red),
+        await AppPopupDialog.showError(
+          context,
+          title: 'Gagal Menyimpan Tarif',
+          message: 'Terjadi kendala saat menyimpan tarif: $e',
         );
       }
     }
   }
 
   Future<void> _resetDefault() async {
-    final messenger = ScaffoldMessenger.of(context);
     setState(() => _isSaving = true);
     try {
       await FarePricingService.resetToDefault();
@@ -186,14 +184,20 @@ class _AdminFareSettingsModalState extends State<AdminFareSettingsModal> {
           _syncControllers();
           _isSaving = false;
         });
-        messenger.showSnackBar(
-          const SnackBar(content: Text('Tarif dikembalikan ke standar awal (1 km = Rp 5.000)')),
+        await AppPopupDialog.showSuccess(
+          context,
+          title: 'Tarif Direset',
+          message: 'Tarif telah dikembalikan ke standar awal (1 km = Rp 5.000).',
         );
       }
     } catch (e) {
       if (mounted) {
         setState(() => _isSaving = false);
-        messenger.showSnackBar(SnackBar(content: Text('Error: $e')));
+        await AppPopupDialog.showError(
+          context,
+          title: 'Gagal Reset Tarif',
+          message: 'Terjadi kendala saat mereset tarif: $e',
+        );
       }
     }
   }

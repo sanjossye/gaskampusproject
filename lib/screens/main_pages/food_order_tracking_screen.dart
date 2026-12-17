@@ -1,6 +1,10 @@
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import '../../services/merchant_service.dart';
+import '../../services/rating_service.dart';
+import '../../widgets/app_popup_dialog.dart';
+import '../../widgets/cancel_reason_sheet.dart';
 
 const Color _kPrimary = Color(0xFFC0F637);
 const Color _kPrimaryDeep = Color(0xFF7EB50F);
@@ -54,10 +58,18 @@ class FoodOrderTrackingScreen extends StatefulWidget {
 class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _animCtrl;
+  Stream<DocumentSnapshot<Map<String, dynamic>>>? _orderStream;
 
   @override
   void initState() {
     super.initState();
+    if (_isRemoteOrder) {
+      _orderStream = FirebaseFirestore.instance
+          .collection('orders')
+          .doc(widget.orderId)
+          .snapshots()
+          .asBroadcastStream();
+    }
     _animCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2800),
@@ -82,6 +94,104 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
       'cancelled' => -1,
       _ => 0, // pending, accepted, preparing, going_to_merchant
     };
+  }
+
+  bool _isCancelling = false;
+  int _selectedMerchantStars = 0;
+  int _selectedDriverStars = 0;
+  bool _submittingRating = false;
+  bool _ratingSentLocal = false;
+
+  Future<void> _submitFoodRatings({
+    required String merchantId,
+    required String driverId,
+  }) async {
+    if (_selectedMerchantStars <= 0 && _selectedDriverStars <= 0) {
+      await AppPopupDialog.showWarning(
+        context,
+        title: 'Pilih Rating Bintang',
+        message: 'Pilih bintang terlebih dahulu sebelum mengirim penilaian.',
+      );
+      return;
+    }
+    setState(() => _submittingRating = true);
+    try {
+      final service = RatingService();
+      if (_selectedMerchantStars > 0 && merchantId.isNotEmpty) {
+        await service.rateMerchant(
+          merchantId: merchantId,
+          score: _selectedMerchantStars.toDouble(),
+          orderId: widget.orderId,
+        );
+      }
+      if (_selectedDriverStars > 0 && driverId.isNotEmpty) {
+        await service.rateUser(
+          targetUid: driverId,
+          score: _selectedDriverStars.toDouble(),
+          orderId: widget.orderId,
+          raterRole: 'mahasiswa',
+        );
+      }
+      if (!mounted) return;
+      setState(() => _ratingSentLocal = true);
+      await AppPopupDialog.showSuccess(
+        context,
+        title: 'Penilaian Terkirim',
+        message: 'Terima kasih! Rating nyata Anda telah berhasil tersimpan.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Mengirim Rating',
+        message: 'Terjadi kendala saat menyimpan penilaian: $e',
+      );
+    } finally {
+      if (mounted) setState(() => _submittingRating = false);
+    }
+  }
+
+  Future<void> _promptCancelFoodOrder() async {
+    final reason = await showCancelReasonSheet(
+      context,
+      title: 'Batalkan Pesanan Makanan?',
+      subtitle: 'Pilih alasan pembatalan pesananmu:',
+      reasons: const [
+        'Salah pilih menu atau merchant',
+        'Salah pilih alamat pengantaran',
+        'Pesanan diproses terlalu lama',
+        'Ingin mengganti metode pembayaran',
+        'Berubah pikiran / tidak jadi memesan',
+        'Lainnya',
+      ],
+    );
+    if (reason == null || !mounted) return;
+    setState(() => _isCancelling = true);
+    try {
+      await MerchantService().updateOrderStatus(
+        widget.orderId,
+        'cancelled',
+        cancelReason: reason,
+      );
+      if (!mounted) return;
+      await AppPopupDialog.showInfo(
+        context,
+        title: 'Pesanan GasMakan Dibatalkan',
+        message:
+            'Pesanan telah dibatalkan ($reason). Jika menggunakan GasPay, dana otomatis dikembalikan ke dompet Anda.',
+        icon: Icons.cancel_outlined,
+        accentColor: const Color(0xFF16A34A),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Membatalkan Pesanan',
+        message: 'Terjadi kendala saat membatalkan pesanan makanan: $e',
+      );
+    } finally {
+      if (mounted) setState(() => _isCancelling = false);
+    }
   }
 
   void _handleExit() {
@@ -119,10 +229,7 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
     return Scaffold(
       backgroundColor: bg,
       body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-        stream: FirebaseFirestore.instance
-            .collection('orders')
-            .doc(widget.orderId)
-            .snapshots(),
+        stream: _orderStream,
         builder: (context, snapshot) {
           final data = snapshot.data?.data();
           final status = (data?['status'] ?? widget.initialStatus).toString();
@@ -145,6 +252,11 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
                       ? 'unpaid'
                       : widget.initialPaymentStatus))
               .toString();
+          final cancelReason = (data?['cancelReason'] ?? '').toString().trim();
+          final merchantId = (data?['merchantId'] ?? '').toString().trim();
+          final driverId = (data?['driverId'] ?? '').toString().trim();
+          final merchantRated = data?['merchantRated'] == true;
+          final driverRated = data?['passengerRatedDriver'] == true;
 
           return _buildTrackingBody(
             context: context,
@@ -158,6 +270,11 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
             itemsSummary: items,
             paymentMethod: payMethod,
             paymentStatus: payStatus,
+            cancelReason: cancelReason,
+            merchantId: merchantId,
+            driverId: driverId,
+            merchantRated: merchantRated,
+            driverRated: driverRated,
           );
         },
       ),
@@ -176,6 +293,11 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
     required String itemsSummary,
     required String paymentMethod,
     required String paymentStatus,
+    String cancelReason = '',
+    String merchantId = '',
+    String driverId = '',
+    bool merchantRated = false,
+    bool driverRated = false,
   }) {
     final cardBg = isDark ? _kCardDark : Colors.white;
     final border = isDark ? _kBorderDark : _kBorderLight;
@@ -291,6 +413,39 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
                     height: 1.45,
                   ),
                 ),
+                if (phase == -1 && cancelReason.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.redAccent.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: Colors.redAccent.withValues(alpha: 0.3),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.info_outline_rounded,
+                          color: Colors.redAccent,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Alasan pembatalan: $cancelReason',
+                            style: const TextStyle(
+                              color: Colors.redAccent,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 if (driverName.isNotEmpty && phase >= 0) ...[
                   const SizedBox(height: 12),
                   Row(
@@ -441,30 +596,250 @@ class _FoodOrderTrackingScreenState extends State<FoodOrderTrackingScreen>
                     ],
                   ),
                 ),
+                if (phase == 3 &&
+                    _isRemoteOrder &&
+                    (merchantId.isNotEmpty || driverId.isNotEmpty)) ...[
+                  const SizedBox(height: 16),
+                  _buildFoodRatingCard(
+                    cardBg: cardBg,
+                    border: border,
+                    tp: tp,
+                    ts: ts,
+                    merchantName: merchantName,
+                    driverName: driverName,
+                    merchantId: merchantId,
+                    driverId: driverId,
+                    alreadyRated:
+                        _ratingSentLocal ||
+                        ((merchantId.isEmpty || merchantRated) &&
+                            (driverId.isEmpty || driverRated)),
+                  ),
+                ],
               ],
             ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-            child: SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: ElevatedButton(
-                onPressed: _handleExit,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _kPrimary,
-                  foregroundColor: const Color(0xFF0A0F02),
-                  elevation: 0,
-                  shape: const StadiumBorder(),
-                ),
-                child: Text(
-                  phase == 3 || phase == -1 ? 'Selesai' : 'Kembali ke Beranda',
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (phase == 0 && _isRemoteOrder) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: OutlinedButton.icon(
+                      onPressed: _isCancelling ? null : _promptCancelFoodOrder,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.redAccent,
+                        side: BorderSide(
+                          color: Colors.redAccent.withValues(alpha: 0.55),
+                        ),
+                        shape: const StadiumBorder(),
+                      ),
+                      icon: _isCancelling
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.redAccent,
+                              ),
+                            )
+                          : const Icon(Icons.cancel_outlined, size: 18),
+                      label: const Text(
+                        'Batalkan Pesanan',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: ElevatedButton(
+                    onPressed: _handleExit,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _kPrimary,
+                      foregroundColor: const Color(0xFF0A0F02),
+                      elevation: 0,
+                      shape: const StadiumBorder(),
+                    ),
+                    child: Text(
+                      phase == 3 || phase == -1
+                          ? 'Selesai'
+                          : 'Kembali ke Beranda',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
                 ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFoodRatingCard({
+    required Color cardBg,
+    required Color border,
+    required Color tp,
+    required Color ts,
+    required String merchantName,
+    required String driverName,
+    required String merchantId,
+    required String driverId,
+    required bool alreadyRated,
+  }) {
+    if (alreadyRated) {
+      return Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: const Color(0xFF16A34A).withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: const Color(0xFF16A34A).withValues(alpha: 0.35),
+          ),
+        ),
+        child: const Row(
+          children: [
+            Icon(Icons.star_rounded, color: Colors.amber, size: 22),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Terima kasih! Rating pesananmu sudah tersimpan di sistem.',
+                style: TextStyle(
+                  color: Color(0xFF15803D),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Beri Rating Pesanan',
+            style: TextStyle(
+              color: tp,
+              fontSize: 14.5,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Penilaianmu langsung memperbarui rating nyata merchant & driver.',
+            style: TextStyle(color: ts, fontSize: 11.5),
+          ),
+          if (merchantId.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Merchant: $merchantName',
+              style: TextStyle(
+                color: tp,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: List.generate(5, (i) {
+                final star = i + 1;
+                final active = star <= _selectedMerchantStars;
+                return IconButton(
+                  padding: const EdgeInsets.only(right: 4),
+                  constraints: const BoxConstraints(),
+                  icon: Icon(
+                    active ? Icons.star_rounded : Icons.star_outline_rounded,
+                    color: active ? Colors.amber : ts,
+                    size: 28,
+                  ),
+                  onPressed: () =>
+                      setState(() => _selectedMerchantStars = star),
+                );
+              }),
+            ),
+          ],
+          if (driverId.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Driver: ${driverName.isNotEmpty ? driverName : 'Driver GasKampus'}',
+              style: TextStyle(
+                color: tp,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: List.generate(5, (i) {
+                final star = i + 1;
+                final active = star <= _selectedDriverStars;
+                return IconButton(
+                  padding: const EdgeInsets.only(right: 4),
+                  constraints: const BoxConstraints(),
+                  icon: Icon(
+                    active ? Icons.star_rounded : Icons.star_outline_rounded,
+                    color: active ? Colors.amber : ts,
+                    size: 28,
+                  ),
+                  onPressed: () => setState(() => _selectedDriverStars = star),
+                );
+              }),
+            ),
+          ],
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 42,
+            child: ElevatedButton(
+              onPressed: _submittingRating
+                  ? null
+                  : () => _submitFoodRatings(
+                        merchantId: merchantId,
+                        driverId: driverId,
+                      ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _kPrimary,
+                foregroundColor: const Color(0xFF0A0F02),
+                elevation: 0,
+                shape: const StadiumBorder(),
+              ),
+              child: _submittingRating
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Color(0xFF0A0F02),
+                      ),
+                    )
+                  : const Text(
+                      'Kirim Rating',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
             ),
           ),
         ],

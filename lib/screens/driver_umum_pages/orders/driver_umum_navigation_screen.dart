@@ -6,9 +6,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import '../../../services/fare_pricing_service.dart';
 import '../../../services/map_route_service.dart';
+import '../../../services/rating_service.dart';
 import '../../../services/ride_dispatch_service.dart';
 import '../../../services/wallet_service.dart';
+import '../../../services/zone_service.dart';
+import '../../../widgets/app_popup_dialog.dart';
+import '../../../widgets/one_way_fare_card.dart';
+import '../../driver_pages/home/driver_home_screen.dart';
+import '../driver_umum_home_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
 const Color kPrimaryDeep = Color(0xFF65A30D);
@@ -33,6 +40,9 @@ class DriverUmumNavigationScreen extends StatefulWidget {
   final String? passengerId;
   final bool initiallyArrived;
   final String initialStatus;
+  final String serviceType;
+  final String? itemsDescription;
+  final String? driverRole;
 
   const DriverUmumNavigationScreen({
     super.key,
@@ -49,6 +59,9 @@ class DriverUmumNavigationScreen extends StatefulWidget {
     this.passengerId,
     this.initiallyArrived = false,
     this.initialStatus = 'onPickup',
+    this.serviceType = 'antar',
+    this.itemsDescription,
+    this.driverRole,
   });
 
   @override
@@ -84,6 +97,9 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
   bool _isLoadingRoute = true;
   bool _isMapReady = false;
   bool _isSimulating = false;
+  bool _simulationModeActive = false;
+  bool _arrivedPickupLocked = false;
+  bool _arrivedDropoffLocked = false;
   bool _isUpdatingStatus = false;
   bool _completedHandled = false;
   bool _isRealDeviceGps =
@@ -93,10 +109,22 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
   StreamSubscription<DriverGpsResult>? _gpsSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _orderSub;
   DateTime _lastFirestoreSync = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastOrderLocSync = DateTime.fromMillisecondsSinceEpoch(0);
+  String _receiptNumber = '';
+  int _liveFareAmount = 0;
+  int _baseFareAmount = 0;
+  bool _isOneWayOrder = false;
+  int _oneWayDiscountPercent = 0;
+  int _oneWayDiscountAmount = 0;
+  int _voucherDiscount = 0;
+  String? _voucherTitle;
+  int _pricePerKm = 0;
+  double _orderDistanceKm = 0.0;
 
   bool get _isOnTrip => _status == 'onTrip';
   bool get _isArrived => _status == 'arrived';
   bool get _isCompleted => _status == 'completed';
+  bool get _isTitip => widget.serviceType == 'titip';
   LatLng get _activeTarget => _isOnTrip ? _dropoffLatLng : _pickupLatLng;
 
   String _normalizeStatus(String raw) {
@@ -124,6 +152,8 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     _status = widget.initiallyArrived
         ? 'arrived'
         : _normalizeStatus(widget.initialStatus);
+    _liveFareAmount = widget.fareAmount;
+    _baseFareAmount = widget.fareAmount;
 
     _pickupLatLng =
         widget.pickupLatLng ??
@@ -136,8 +166,14 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         );
 
     if (_isArrived || _isOnTrip) {
+      _arrivedPickupLocked = true;
       _driverLatLng = _pickupLatLng;
       _lastRoutedGps = _pickupLatLng;
+    } else if (_isCompleted) {
+      _arrivedPickupLocked = true;
+      _arrivedDropoffLocked = true;
+      _driverLatLng = _dropoffLatLng;
+      _lastRoutedGps = _dropoffLatLng;
     }
 
     _pulseController = AnimationController(
@@ -178,28 +214,138 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
             final nextStatus = _normalizeStatus(
               (data['status'] ?? _status).toString(),
             );
+            final receiptNo = (data['receiptNumber'] ?? '').toString().trim();
+            if (receiptNo.isNotEmpty && receiptNo != _receiptNumber) {
+              _receiptNumber = receiptNo;
+            }
+            final liveFare = (data['fareAmount'] as num?)?.toInt();
+            final liveBase = (data['baseFareAmount'] as num?)?.toInt();
+            final liveOneWay = data['isOneWayPromo'] == true ||
+                (data['matchTier'] as num?)?.toInt() == 1;
+            final liveOneWayPct =
+                (data['oneWayDiscountPercent'] as num?)?.toInt() ?? 0;
+            final liveOneWayAmt =
+                (data['oneWayDiscountAmount'] as num?)?.toInt() ?? 0;
+            final liveVoucherDisc =
+                (data['voucherDiscount'] as num?)?.toInt() ?? 0;
+            final liveVoucherTitle =
+                (data['voucherTitle'] ?? '').toString().trim();
+            final livePerKm = (data['pricePerKm'] as num?)?.toInt() ?? 0;
+            final liveOrderDist = (data['distanceKm'] as num?)?.toDouble() ?? 0.0;
+            if (liveFare != null && liveFare > 0 && liveFare != _liveFareAmount ||
+                (liveBase != null && liveBase > 0 && liveBase != _baseFareAmount) ||
+                liveOneWay != _isOneWayOrder ||
+                liveOneWayAmt != _oneWayDiscountAmount ||
+                liveVoucherDisc != _voucherDiscount) {
+              setState(() {
+                if (liveFare != null && liveFare > 0) _liveFareAmount = liveFare;
+                if (liveBase != null && liveBase > 0) _baseFareAmount = liveBase;
+                _isOneWayOrder = liveOneWay;
+                _oneWayDiscountPercent = liveOneWayPct;
+                _oneWayDiscountAmount = liveOneWayAmt;
+                _voucherDiscount = liveVoucherDisc;
+                _voucherTitle =
+                    liveVoucherTitle.isNotEmpty ? liveVoucherTitle : null;
+                if (livePerKm > 0) _pricePerKm = livePerKm;
+                if (liveOrderDist > 0) _orderDistanceKm = liveOrderDist;
+              });
+            }
 
             if (nextStatus == 'cancelled') {
               _simulationTimer?.cancel();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Pesanan telah dibatalkan oleh penumpang.'),
-                  backgroundColor: Colors.orange,
-                  behavior: SnackBarBehavior.floating,
-                ),
-              );
-              Navigator.of(context).maybePop();
+              AppPopupDialog.showWarning(
+                context,
+                title: 'Pesanan Dibatalkan',
+                message:
+                    'Pesanan telah dibatalkan oleh pemesan. Anda dapat kembali menerima orderan berikutnya.',
+              ).then((_) {
+                _exitNavigationScreen();
+              });
               return;
+            }
+
+            final remoteLat = (data['driverLat'] as num?)?.toDouble();
+            final remoteLng = (data['driverLng'] as num?)?.toDouble();
+            final remoteHeading = (data['driverHeading'] as num?)?.toDouble();
+            final canApplyRemotePos = remoteLat != null &&
+                remoteLng != null &&
+                !_isSimulating &&
+                !_isCompleted &&
+                !_isArrived &&
+                !_arrivedDropoffLocked &&
+                !(_arrivedPickupLocked && !_isOnTrip);
+            if (canApplyRemotePos) {
+              final remotePos = LatLng(remoteLat, remoteLng);
+              final moved = MapRouteService.distanceInMeters(
+                _driverLatLng,
+                remotePos,
+              );
+              if (moved > 2.0) {
+                final distM = MapRouteService.distanceInMeters(
+                  remotePos,
+                  _activeTarget,
+                );
+                final distKm = math.max(0.0, distM / 1000.0);
+                setState(() {
+                  _driverLatLng = remotePos;
+                  if (remoteHeading != null) {
+                    _driverHeading = remoteHeading;
+                  }
+                  if (!_isOnTrip && distM <= 25.0) {
+                    _arrivedPickupLocked = true;
+                    _simulationModeActive = true;
+                    _driverLatLng = _pickupLatLng;
+                    _distanceKm = 0.0;
+                    _etaMinutes = 0;
+                  } else if (_isOnTrip && distM <= 25.0) {
+                    _arrivedDropoffLocked = true;
+                    _simulationModeActive = true;
+                    _driverLatLng = _dropoffLatLng;
+                    _distanceKm = 0.0;
+                    _etaMinutes = 0;
+                  } else if (!_isArrived) {
+                    _distanceKm = distKm;
+                    _etaMinutes = distKm <= 0.05
+                        ? 0
+                        : math.max(1, ((distKm / 24.0) * 60.0).ceil());
+                  }
+                });
+                if (_isMapReady) {
+                  try {
+                    _mapController.move(
+                      _driverLatLng,
+                      math.max(_mapController.camera.zoom, 15.2),
+                    );
+                  } catch (_) {}
+                }
+              }
             }
 
             if (nextStatus != _status) {
               setState(() => _status = nextStatus);
               if (nextStatus == 'onTrip') {
+                _arrivedPickupLocked = true;
                 _prepareTripRouteAndBounds();
               } else if (nextStatus == 'arrived') {
                 _simulationTimer?.cancel();
+                _gpsSub?.cancel();
+                _gpsSub = null;
                 setState(() {
                   _isSimulating = false;
+                  _simulationModeActive = true;
+                  _arrivedPickupLocked = true;
+                  _driverLatLng = _pickupLatLng;
+                  _distanceKm = 0.0;
+                  _etaMinutes = 0;
+                });
+              } else if (nextStatus == 'completed') {
+                _simulationTimer?.cancel();
+                _gpsSub?.cancel();
+                _gpsSub = null;
+                setState(() {
+                  _isSimulating = false;
+                  _arrivedDropoffLocked = true;
+                  _driverLatLng = _dropoffLatLng;
                   _distanceKm = 0.0;
                   _etaMinutes = 0;
                 });
@@ -218,20 +364,24 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     );
 
     if (!mounted) return;
-    setState(() {
-      _driverLatLng = gps.position;
-      _lastRoutedGps = gps.position;
-      _driverHeading = gps.heading != 0.0
-          ? gps.heading
-          : MapRouteService.calculateBearingDegrees(
-              gps.position,
-              _activeTarget,
-            );
-      _isRealDeviceGps = gps.isRealDeviceGps;
-    });
+    if (!_simulationModeActive && !_arrivedPickupLocked && !_arrivedDropoffLocked) {
+      setState(() {
+        _driverLatLng = gps.position;
+        _lastRoutedGps = gps.position;
+        _driverHeading = gps.heading != 0.0
+            ? gps.heading
+            : MapRouteService.calculateBearingDegrees(
+                gps.position,
+                _activeTarget,
+              );
+        _isRealDeviceGps = gps.isRealDeviceGps;
+      });
+    }
 
     await _loadRoutes();
-    _startGpsListener();
+    if (!_simulationModeActive && !_arrivedPickupLocked && !_arrivedDropoffLocked) {
+      _startGpsListener();
+    }
     _syncDriverLocationThrottled(force: true);
   }
 
@@ -269,9 +419,16 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     setState(() {
       _isSimulating = false;
       _isLoadingRoute = true;
+      _arrivedPickupLocked = true;
+      _arrivedDropoffLocked = false;
     });
 
-    final startPos = _isRealDeviceGps ? _driverLatLng : _pickupLatLng;
+    // Jika sudah tiba di titik jemput / memakai simulasi, pengantaran WAJIB mulai
+    // dari titik jemput (jangan pernah mundur ke GPS realtime awal).
+    final startPos =
+        (_simulationModeActive || _arrivedPickupLocked || !_isRealDeviceGps)
+            ? _pickupLatLng
+            : _driverLatLng;
     final toDropoff = await MapRouteService.fetchRoadRoute(
       startPos,
       _dropoffLatLng,
@@ -300,7 +457,15 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
 
   void _startGpsListener() {
     _gpsSub = MapRouteService.watchDriverPosition().listen((gps) async {
-      if (!mounted || _isSimulating || _isCompleted) return;
+      if (!mounted ||
+          _isSimulating ||
+          _isCompleted ||
+          _isArrived ||
+          _simulationModeActive ||
+          _arrivedPickupLocked ||
+          _arrivedDropoffLocked) {
+        return;
+      }
 
       final target = _activeTarget;
       final distMeters = MapRouteService.distanceInMeters(gps.position, target);
@@ -349,9 +514,32 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     });
   }
 
-  void _syncDriverLocationThrottled({bool force = false}) {
+  void _syncDriverLocationThrottled({
+    bool force = false,
+    bool isSim = false,
+  }) {
     final now = DateTime.now();
-    if (!force && now.difference(_lastFirestoreSync).inSeconds < 3) return;
+    final isRealOrder =
+        widget.orderId.isNotEmpty && !widget.orderId.startsWith('order_live_');
+
+    // Sinkron posisi real-time ke dokumen order agar layar Mahasiswa ikut bergerak paralel
+    final orderMinMs = isSim ? 900 : 3000;
+    if (isRealOrder &&
+        (force || now.difference(_lastOrderLocSync).inMilliseconds >= orderMinMs)) {
+      _lastOrderLocSync = now;
+      FirebaseFirestore.instance
+          .collection('orders')
+          .doc(widget.orderId)
+          .set({
+            'driverLat': _driverLatLng.latitude,
+            'driverLng': _driverLatLng.longitude,
+            'driverHeading': _driverHeading,
+            'driverLocUpdatedAt': now.toIso8601String(),
+          }, SetOptions(merge: true))
+          .catchError((_) {});
+    }
+
+    if (!force && now.difference(_lastFirestoreSync).inSeconds < 10) return;
     _lastFirestoreSync = now;
 
     final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -372,13 +560,13 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     }
 
     if (_isArrived) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Tekan "Mulai Antar ke Tujuan" terlebih dahulu untuk lanjut mengantar.',
-          ),
-          behavior: SnackBarBehavior.floating,
-        ),
+      AppPopupDialog.showInfo(
+        context,
+        title: 'Lanjut ke Tahap Antar',
+        message: _isTitip
+            ? 'Tekan tombol "Mulai Antar Barang" terlebih dahulu untuk memulai simulasi pengantaran.'
+            : 'Tekan tombol "Mulai Antar ke Tujuan" terlebih dahulu untuk lanjut mengantar.',
+        icon: Icons.directions_bike_rounded,
       );
       return;
     }
@@ -390,17 +578,42 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     }
 
     if (_simulationPath.length < 2) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Rute belum siap untuk disimulasikan.')),
+      AppPopupDialog.showWarning(
+        context,
+        title: 'Rute Belum Siap',
+        message: 'Rute perjalanan masih dimuat. Tunggu sejenak lalu coba lagi.',
       );
       return;
     }
 
-    if (_simulationIndex >= _simulationPath.length - 1) {
-      _simulationIndex = 0;
+    if (_isCompleted) return;
+
+    final alreadyAtStageTarget = (!_isOnTrip && _arrivedPickupLocked) ||
+        (_isOnTrip && _arrivedDropoffLocked) ||
+        _simulationIndex >= _simulationPath.length - 1;
+    if (alreadyAtStageTarget) {
+      AppPopupDialog.showInfo(
+        context,
+        title: _isOnTrip
+            ? 'Sudah Tiba di Tujuan'
+            : (_isTitip
+                ? 'Sudah Tiba di Lokasi Pengambilan'
+                : 'Sudah Tiba di Titik Jemput'),
+        message: _isOnTrip
+            ? 'Motor sudah berada di lokasi tujuan. Tekan tombol Selesai di bawah.'
+            : 'Motor sudah tiba di titik jemput dan tidak akan mengulang dari lokasi awal. Ubah status ke Sudah Tiba.',
+        icon: Icons.location_on_rounded,
+      );
+      return;
     }
 
-    setState(() => _isSimulating = true);
+    // Matikan listener GPS perangkat selama/setelah simulasi agar posisi tidak ditarik balik ke lokasi realtime
+    _gpsSub?.cancel();
+    _gpsSub = null;
+    setState(() {
+      _isSimulating = true;
+      _simulationModeActive = true;
+    });
 
     _simulationTimer?.cancel();
     _simulationTimer = Timer.periodic(const Duration(milliseconds: 450), (_) {
@@ -409,19 +622,30 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         _simulationTimer?.cancel();
         setState(() {
           _isSimulating = false;
+          if (_isOnTrip) {
+            _arrivedDropoffLocked = true;
+          } else {
+            _arrivedPickupLocked = true;
+          }
+          _driverLatLng = _activeTarget;
           _distanceKm = 0.0;
           _etaMinutes = 0;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              _isOnTrip
-                  ? 'Motor telah tiba di tujuan! Tekan tombol Selesai di bawah.'
-                  : 'Motor telah tiba di titik jemput! Ubah status ke Sudah Sampai.',
-            ),
-            backgroundColor: const Color(0xFF16A34A),
-            behavior: SnackBarBehavior.floating,
-          ),
+        _syncDriverLocationThrottled(force: true, isSim: true);
+        AppPopupDialog.showStatusUpdate(
+          context,
+          badgeText: _isOnTrip ? 'TIBA DI TUJUAN' : 'TIBA DI LOKASI',
+          title: _isOnTrip
+              ? 'Sudah Tiba di Lokasi Tujuan'
+              : (_isTitip
+                  ? 'Sudah Tiba di Lokasi Pengambilan'
+                  : 'Sudah Tiba di Titik Jemput'),
+          message: _isOnTrip
+              ? 'Tekan tombol Selesai di bawah untuk menyelesaikan pesanan dan mencatat pendapatan.'
+              : (_isTitip
+                  ? 'Ambil barang titipan lalu perbarui status ke Sudah Tiba.'
+                  : 'Perbarui status ke Sudah Tiba agar penumpang mendapat notifikasi.'),
+          icon: Icons.location_on_rounded,
         );
         return;
       }
@@ -452,7 +676,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
           _mapController.move(next, targetZoom);
         } catch (_) {}
       }
-      _syncDriverLocationThrottled();
+      _syncDriverLocationThrottled(isSim: true);
     });
   }
 
@@ -496,18 +720,67 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       destination: _activeTarget,
     );
     if (!mounted || launched) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Tidak dapat membuka Google Maps eksternal.'),
-        backgroundColor: Colors.orange,
-        behavior: SnackBarBehavior.floating,
-      ),
+    await AppPopupDialog.showWarning(
+      context,
+      title: 'Google Maps Tidak Tersedia',
+      message: 'Aplikasi tidak dapat membuka Google Maps eksternal di perangkat ini.',
     );
+  }
+
+  Future<String> _ensureReceiptNumber() async {
+    if (_receiptNumber.trim().isNotEmpty) return _receiptNumber.trim();
+    final isRealOrder =
+        widget.orderId.isNotEmpty && !widget.orderId.startsWith('order_live_');
+    if (isRealOrder) {
+      try {
+        final snap = await FirebaseFirestore.instance
+            .collection('orders')
+            .doc(widget.orderId)
+            .get();
+        final existing = (snap.data()?['receiptNumber'] ?? '').toString().trim();
+        if (existing.isNotEmpty) {
+          _receiptNumber = existing;
+          return existing;
+        }
+      } catch (_) {}
+    }
+    final generated = generateReceiptNumber();
+    _receiptNumber = generated;
+    if (isRealOrder) {
+      FirebaseFirestore.instance
+          .collection('orders')
+          .doc(widget.orderId)
+          .set({'receiptNumber': generated}, SetOptions(merge: true))
+          .catchError((_) {});
+    }
+    return generated;
   }
 
   Future<void> _updateStatus(String targetStatus) async {
     if (_isUpdatingStatus || _completedHandled) return;
     if (targetStatus == _status) return;
+
+    // Validasi urutan status (onPickup -> arrived -> onTrip -> completed) & radius <= 500m
+    final targetPos =
+        targetStatus == 'completed' ? _dropoffLatLng : _pickupLatLng;
+    final distMeters = MapRouteService.distanceInMeters(
+      _driverLatLng,
+      targetPos,
+    );
+    final validationError = validateDriverStatusTransition(
+      currentStatus: _status,
+      targetStatus: targetStatus,
+      distanceToTargetMeters: distMeters,
+      maxDistanceMeters: 500.0,
+    );
+    if (validationError != null) {
+      await AppPopupDialog.showWarning(
+        context,
+        title: 'Belum Bisa Mengubah Status',
+        message: validationError,
+      );
+      return;
+    }
 
     setState(() => _isUpdatingStatus = true);
     try {
@@ -530,26 +803,33 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         await _loadRoutes();
       } else if (targetStatus == 'arrived') {
         _simulationTimer?.cancel();
+        _gpsSub?.cancel();
+        _gpsSub = null;
         if (isRealOrder) {
           await _dispatch.markArrivedAtPickup(widget.orderId);
         }
         if (!mounted) return;
         setState(() {
           _isSimulating = false;
+          _simulationModeActive = true;
+          _arrivedPickupLocked = true;
           _status = 'arrived';
           _driverLatLng = _pickupLatLng;
           _distanceKm = 0.0;
           _etaMinutes = 0;
         });
         _syncDriverLocationThrottled(force: true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Status diperbarui: Sudah tiba di titik jemput.',
-            ),
-            backgroundColor: Color(0xFF16A34A),
-            behavior: SnackBarBehavior.floating,
-          ),
+        await AppPopupDialog.showStatusUpdate(
+          context,
+          badgeText: 'STATUS DIPERBARUI',
+          title: _isTitip
+              ? 'Sudah Tiba di Lokasi Titip'
+              : 'Sudah Tiba di Titik Jemput',
+          message: _isTitip
+              ? 'Pemesan telah menerima pemberitahuan bahwa Anda sudah tiba untuk mengambil barang titipan.'
+              : 'Penumpang telah menerima pemberitahuan bahwa Anda sudah tiba di titik penjemputan.',
+          icon: Icons.where_to_vote_rounded,
+          buttonText: 'Lanjutkan',
         );
       } else if (targetStatus == 'onTrip') {
         _simulationTimer?.cancel();
@@ -560,14 +840,19 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
         setState(() => _status = 'onTrip');
         await _prepareTripRouteAndBounds();
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Status diperbarui: Sedang mengantar penumpang ke tujuan.',
-            ),
-            backgroundColor: Color(0xFF16A34A),
-            behavior: SnackBarBehavior.floating,
-          ),
+        await AppPopupDialog.showStatusUpdate(
+          context,
+          badgeText: 'STATUS DIPERBARUI',
+          title: _isTitip
+              ? 'Mengantar Barang Titipan'
+              : 'Sedang Mengantar ke Tujuan',
+          message: _isTitip
+              ? 'Rute menuju ${widget.dropoffAddress} aktif. Antarkan barang titipan dengan aman hingga tujuan.'
+              : 'Rute menuju ${widget.dropoffAddress} aktif. Penumpang dapat memantau perjalanan secara langsung.',
+          icon: _isTitip
+              ? Icons.shopping_bag_rounded
+              : Icons.two_wheeler_rounded,
+          buttonText: 'Mulai Navigasi',
         );
       } else if (targetStatus == 'completed') {
         _simulationTimer?.cancel();
@@ -597,174 +882,442 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal memperbarui status: $e'),
-          backgroundColor: Colors.redAccent,
-          behavior: SnackBarBehavior.floating,
-        ),
+      await AppPopupDialog.showError(
+        context,
+        title: 'Gagal Memperbarui Status',
+        message: 'Status pesanan tidak dapat diperbarui saat ini: $e',
       );
     } finally {
       if (mounted) setState(() => _isUpdatingStatus = false);
     }
   }
 
+  bool _navigatingOut = false;
+
+  /// Kembali ke Beranda Driver secara pasti (baik saat tekan tombol kembali,
+  /// tombol "Kembali ke Beranda", maupun setelah dialog pesanan selesai).
+  /// Menggunakan `popUntil(isFirst)` agar dialog + layar navigasi tertutup
+  /// bersamaan secara atomik, dan otomatis fallback ke HomeScreen driver bila
+  /// tumpukan route kosong (`!canPop`).
+  Future<void> _exitNavigationScreen() async {
+    if (_navigatingOut || !mounted) return;
+    _navigatingOut = true;
+    _orderSub?.cancel();
+    _simulationTimer?.cancel();
+    _gpsSub?.cancel();
+
+    try {
+      final nav = Navigator.of(context, rootNavigator: true);
+      final isThisRouteFirst = ModalRoute.of(context)?.isFirst ?? false;
+      if (!isThisRouteFirst && nav.canPop()) {
+        nav.popUntil((route) => route.isFirst);
+        return;
+      }
+
+      // Fallback darurat bila layar ini menjadi root route: langsung arahkan ke Beranda Driver.
+      String resolvedRole = (widget.driverRole ?? '').trim();
+      if (resolvedRole.isEmpty) {
+        final uid = FirebaseAuth.instance.currentUser?.uid;
+        if (uid != null) {
+          try {
+            final snap = await FirebaseFirestore.instance
+                .collection('users')
+                .doc(uid)
+                .get()
+                .timeout(const Duration(seconds: 3));
+            resolvedRole = (snap.data()?['role'] ?? '').toString().trim();
+          } catch (_) {}
+        }
+      }
+      if (!mounted) return;
+      final Widget targetHome = resolvedRole == 'driver_kampus'
+          ? const DriverHomeScreen()
+          : const DriverUmumHomeScreen();
+      Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => targetHome),
+        (_) => false,
+      );
+    } finally {
+      if (mounted) _navigatingOut = false;
+    }
+  }
+
   Future<void> _showTripCompletedDialog(DriverSettlement settlement) async {
+    final receiptNo = await _ensureReceiptNumber();
+    if (!mounted) return;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = isDark ? const Color(0xFF1A2210) : Colors.white;
     final tp = isDark ? Colors.white : const Color(0xFF0F172A);
     final ts = isDark ? Colors.white70 : const Color(0xFF64748B);
+    int selectedPassengerStars = 0;
+    bool isSavingRating = false;
+    bool exitedFromButton = false;
+
+    final effectiveBase =
+        _baseFareAmount > settlement.fareAmount ? _baseFareAmount : settlement.fareAmount;
+    final hasDiscountBreakdown =
+        (_isOneWayOrder && _oneWayDiscountAmount > 0) || _voucherDiscount > 0;
+    final receiptText = StringBuffer()
+      ..writeln('GasKampus • Resi Perjalanan')
+      ..writeln('No. Resi: $receiptNo')
+      ..writeln('Penumpang: ${widget.passengerName}')
+      ..writeln('Jemput: ${widget.pickupAddress}')
+      ..writeln('Tujuan: ${widget.dropoffAddress}');
+    if (hasDiscountBreakdown) {
+      receiptText.writeln(
+        'Harga Asli: Rp ${WalletService.formatRupiah(effectiveBase)}',
+      );
+      if (_isOneWayOrder && _oneWayDiscountAmount > 0) {
+        receiptText.writeln(
+          'Potongan One-Way ($_oneWayDiscountPercent%): -Rp ${WalletService.formatRupiah(_oneWayDiscountAmount)}',
+        );
+      }
+      if (_voucherDiscount > 0) {
+        final vLabel = _voucherTitle != null ? ' ($_voucherTitle)' : '';
+        receiptText.writeln(
+          'Potongan Voucher$vLabel: -Rp ${WalletService.formatRupiah(_voucherDiscount)}',
+        );
+      }
+    }
+    receiptText
+      ..writeln('Harga Akhir: Rp ${WalletService.formatRupiah(settlement.fareAmount)}')
+      ..writeln('Metode: ${widget.paymentMethod}');
 
     await showDialog<void>(
       context: context,
-      barrierDismissible: false,
-      builder: (ctx) => Dialog(
-        backgroundColor: bg,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF16A34A).withValues(alpha: 0.14),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.check_circle_rounded,
-                  color: Color(0xFF16A34A),
-                  size: 44,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'Perjalanan Selesai!',
-                style: TextStyle(
-                  color: tp,
-                  fontSize: 19,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '${widget.passengerName} telah diantar ke ${widget.dropoffAddress}',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: ts, fontSize: 12.5, height: 1.4),
-              ),
-              const SizedBox(height: 16),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF232C16)
-                      : const Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
-                  children: [
-                    Text(
-                      settlement.isCash
-                          ? 'TERIMA TUNAI DARI PENUMPANG'
-                          : 'PENDAPATAN BERSIH MASUK GASPAY',
-                      style: TextStyle(
-                        color: ts,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      settlement.isCash
-                          ? 'Rp ${WalletService.formatRupiah(settlement.fareAmount)}'
-                          : '+Rp ${WalletService.formatRupiah(settlement.netEarnings)}',
-                      style: const TextStyle(
-                        color: Color(0xFF16A34A),
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      settlement.isCash
-                          ? 'Komisi platform Rp ${WalletService.formatRupiah(settlement.commission)} dipotong dari saldo GasPay'
-                          : 'Metode ${widget.paymentMethod} · Komisi Rp ${WalletService.formatRupiah(settlement.commission)}',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: ts, fontSize: 11.5),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 18),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: ElevatedButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: kPrimary,
-                    foregroundColor: const Color(0xFF0A0F02),
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(99),
-                    ),
+      barrierDismissible: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dlgCtx, setDlg) => Dialog(
+          backgroundColor: bg,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 22,
+            vertical: 24,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(22, 22, 22, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF16A34A).withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
                   ),
-                  child: const Text(
-                    'Selesai & Kembali ke Beranda',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                  child: const Icon(
+                    Icons.check_circle_rounded,
+                    color: Color(0xFF16A34A),
+                    size: 44,
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 14),
+                Text(
+                  _isTitip ? 'Pesanan GasTitip Selesai!' : 'Perjalanan Selesai!',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: tp,
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _isTitip
+                      ? 'Barang titipan untuk ${widget.passengerName} telah tiba di ${widget.dropoffAddress}'
+                      : '${widget.passengerName} telah diantar ke ${widget.dropoffAddress}',
+                  textAlign: TextAlign.center,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: ts, fontSize: 12.5, height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: kPrimary.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: kPrimaryDeep.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.receipt_long_rounded,
+                        size: 16,
+                        color: kPrimaryDeep,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Resi: $receiptNo',
+                          style: TextStyle(
+                            color: tp,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: receiptText.toString().trim()),
+                          );
+                          if (!mounted) return;
+                          await AppPopupDialog.showSuccess(
+                            context,
+                            title: 'Resi Disalin',
+                            message:
+                                'Nomor resi $receiptNo telah disalin ke clipboard.',
+                          );
+                        },
+                        icon: const Icon(
+                          Icons.copy_rounded,
+                          size: 14,
+                          color: kPrimaryDeep,
+                        ),
+                        label: const Text(
+                          'Salin Resi',
+                          style: TextStyle(
+                            color: kPrimaryDeep,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (hasDiscountBreakdown) ...[
+                  OneWayFareBreakdownCard(
+                    baseFare: effectiveBase,
+                    finalFare: settlement.fareAmount,
+                    pricePerKm: _pricePerKm > 0
+                        ? _pricePerKm
+                        : FarePricingService.effectiveOneKmPrice,
+                    distanceKm: _orderDistanceKm > 0
+                        ? _orderDistanceKm
+                        : _distanceKm,
+                    discountPercent: _oneWayDiscountPercent,
+                    isOneWay: _isOneWayOrder,
+                    oneWayDiscountAmount: _oneWayDiscountAmount,
+                    voucherDiscount: _voucherDiscount,
+                    voucherTitle: _voucherTitle,
+                    badgeSubtitle: _isOneWayOrder ? 'One-Way' : null,
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF232C16)
+                        : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    children: [
+                      Text(
+                        settlement.isCash
+                            ? (_isTitip
+                                ? 'TERIMA TUNAI DARI PEMESAN'
+                                : 'TERIMA TUNAI DARI PENUMPANG')
+                            : 'PENDAPATAN BERSIH MASUK GASPAY',
+                        style: TextStyle(
+                          color: ts,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        settlement.isCash
+                            ? 'Rp ${WalletService.formatRupiah(settlement.fareAmount)}'
+                            : '+Rp ${WalletService.formatRupiah(settlement.netEarnings)}',
+                        style: const TextStyle(
+                          color: Color(0xFF16A34A),
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        settlement.isCash
+                            ? 'Komisi platform Rp ${WalletService.formatRupiah(settlement.commission)} dipotong dari saldo GasPay'
+                            : 'Metode ${widget.paymentMethod} · Komisi Rp ${WalletService.formatRupiah(settlement.commission)}',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: ts, fontSize: 11.5),
+                      ),
+                    ],
+                  ),
+                ),
+                if ((widget.passengerId ?? '').trim().isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    _isTitip
+                        ? 'Beri Rating Pemesan (Opsional)'
+                        : 'Beri Rating Penumpang (Opsional)',
+                    style: TextStyle(
+                      color: ts,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: List.generate(5, (i) {
+                      final star = i + 1;
+                      final active = star <= selectedPassengerStars;
+                      return IconButton(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        constraints: const BoxConstraints(),
+                        icon: Icon(
+                          active
+                              ? Icons.star_rounded
+                              : Icons.star_outline_rounded,
+                          color: active ? Colors.amber : ts,
+                          size: 30,
+                        ),
+                        onPressed: isSavingRating
+                            ? null
+                            : () => setDlg(() => selectedPassengerStars = star),
+                      );
+                    }),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton(
+                    onPressed: isSavingRating
+                        ? null
+                        : () async {
+                            setDlg(() => isSavingRating = true);
+                            final pId = (widget.passengerId ?? '').trim();
+                            if (selectedPassengerStars > 0 && pId.isNotEmpty) {
+                              try {
+                                await RatingService()
+                                    .rateUser(
+                                      targetUid: pId,
+                                      score: selectedPassengerStars.toDouble(),
+                                      orderId: widget.orderId,
+                                      raterRole: 'driver',
+                                    )
+                                    .timeout(const Duration(seconds: 3));
+                              } catch (_) {}
+                            }
+                            exitedFromButton = true;
+                            await _exitNavigationScreen();
+                          },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: kPrimary,
+                      foregroundColor: const Color(0xFF0A0F02),
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                    child: isSavingRating
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              color: Color(0xFF0A0F02),
+                            ),
+                          )
+                        : const Text(
+                            'Selesai & Kembali ke Beranda',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
+                          ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
 
-    if (mounted) {
-      Navigator.of(context).maybePop();
+    if (!exitedFromButton && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _exitNavigationScreen();
+      });
     }
   }
 
   String get _topPillLabel {
     switch (_status) {
       case 'arrived':
-        return 'Sudah Tiba di Titik Jemput';
+        return _isTitip ? 'Tiba di Lokasi Titip' : 'Sudah Tiba di Titik Jemput';
       case 'onTrip':
-        return 'Mengantar · ${_distanceKm.toStringAsFixed(1)} km';
+        return _isTitip
+            ? 'Antar Titipan · ${_distanceKm.toStringAsFixed(1)} km'
+            : 'Mengantar · ${_distanceKm.toStringAsFixed(1)} km';
       case 'completed':
-        return 'Perjalanan Selesai';
+        return _isTitip ? 'GasTitip Selesai' : 'Perjalanan Selesai';
       default:
-        return 'Menjemput · ${_distanceKm.toStringAsFixed(1)} km';
+        return _isTitip
+            ? 'Ambil Titipan · ${_distanceKm.toStringAsFixed(1)} km'
+            : 'Menjemput · ${_distanceKm.toStringAsFixed(1)} km';
     }
   }
 
   String get _statusHeadline {
     switch (_status) {
       case 'arrived':
-        return 'Sudah Tiba di Titik Jemput';
+        return _isTitip
+            ? 'Sudah Tiba di Lokasi Titip'
+            : 'Sudah Tiba di Titik Jemput';
       case 'onTrip':
-        return 'Sedang Mengantar ke Tujuan';
+        return _isTitip
+            ? 'Sedang Mengantar Barang Titipan'
+            : 'Sedang Mengantar ke Tujuan';
       case 'completed':
-        return 'Perjalanan Selesai';
+        return _isTitip ? 'Pesanan GasTitip Selesai' : 'Perjalanan Selesai';
       default:
-        return 'Menuju Lokasi Jemput';
+        return _isTitip ? 'Menuju Lokasi Ambil Barang' : 'Menuju Lokasi Jemput';
     }
   }
 
   String get _primaryActionLabel {
     switch (_status) {
       case 'arrived':
-        return 'Mulai Antar ke Tujuan';
+        return _isTitip ? 'Mulai Antar Barang' : 'Mulai Antar ke Tujuan';
       case 'onTrip':
-        return 'Selesai · Sudah Sampai Tujuan';
+        return _isTitip
+            ? 'Selesai · Barang Diterima Tujuan'
+            : 'Selesai · Sudah Sampai Tujuan';
       case 'completed':
         return 'Kembali ke Beranda';
       default:
-        return 'Saya Sudah Sampai di Titik Jemput';
+        return _isTitip
+            ? 'Saya Sudah Tiba di Lokasi Ambil'
+            : 'Saya Sudah Sampai di Titik Jemput';
     }
   }
 
@@ -885,7 +1438,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                           _buildTopNavButton(
                             icon: Icons.arrow_back_rounded,
                             isDark: isDark,
-                            onTap: () => Navigator.of(context).maybePop(),
+                            onTap: _exitNavigationScreen,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -1079,9 +1632,11 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      _isOnTrip
+                      (_isOnTrip || _isCompleted)
                           ? 'Tujuan: ${widget.dropoffAddress}'
-                          : 'Jemput: ${widget.pickupAddress}',
+                          : (_isTitip
+                              ? 'Ambil: ${widget.pickupAddress}'
+                              : 'Jemput: ${widget.pickupAddress}'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1207,13 +1762,49 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${widget.paymentMethod} · Rp ${WalletService.formatRupiah(widget.fareAmount)}',
+                        '${widget.paymentMethod} · Rp ${WalletService.formatRupiah(_liveFareAmount)}',
                         style: TextStyle(
-                          color: ts,
+                          color: (_isOneWayOrder || _voucherDiscount > 0)
+                              ? const Color(0xFF16A34A)
+                              : ts,
                           fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
+                      if (_isOneWayOrder || _voucherDiscount > 0) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          [
+                            if (_baseFareAmount > _liveFareAmount)
+                              'Asli Rp ${WalletService.formatRupiah(_baseFareAmount)}',
+                            if (_isOneWayOrder && _oneWayDiscountAmount > 0)
+                              'One-Way -$_oneWayDiscountPercent%',
+                            if (_voucherDiscount > 0)
+                              'Voucher -Rp ${WalletService.formatRupiah(_voucherDiscount)}',
+                          ].join(' · '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: ts,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                      if (_isTitip &&
+                          (widget.itemsDescription ?? '').isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          'Titipan: ${widget.itemsDescription}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xFF3B82F6),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1248,7 +1839,7 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
                   ? null
                   : () {
                       if (_isCompleted) {
-                        Navigator.of(context).maybePop();
+                        _exitNavigationScreen();
                       } else {
                         _updateStatus(_nextPrimaryStatus);
                       }
@@ -1348,20 +1939,23 @@ class _DriverUmumNavigationScreenState extends State<DriverUmumNavigationScreen>
     required bool isDark,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: isDark ? const Color(0xFF181E10) : Colors.white,
-      shape: const CircleBorder(),
-      elevation: 3,
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: SizedBox(
-          width: 42,
-          height: 42,
-          child: Icon(
-            icon,
-            color: isDark ? Colors.white : const Color(0xFF0F172A),
-            size: 21,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Material(
+        color: isDark ? const Color(0xFF181E10) : Colors.white,
+        shape: const CircleBorder(),
+        elevation: 3,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 42,
+            height: 42,
+            child: Icon(
+              icon,
+              color: isDark ? Colors.white : const Color(0xFF0F172A),
+              size: 21,
+            ),
           ),
         ),
       ),

@@ -2,7 +2,11 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../../services/rating_service.dart';
+import '../../services/voucher_service.dart';
+import '../../widgets/app_popup_dialog.dart';
 import '../../widgets/gas_faces.dart';
+import 'package:gas_kampusapp/services/auth_services.dart';
 import 'package:gas_kampusapp/services/zone_service.dart';
 import '../login_screen.dart';
 import '../wallet_screen.dart';
@@ -44,7 +48,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _studentFaculty = 'USU Medan';
   int _walletBalance = 0;
   int _totalTrips = 0;
-  double _rating = 5.0;
+  int _completedOrdersCount = 0;
+  double _rating = 0.0;
+  int _ratingCount = 0;
+  int _claimedVoucherCount = 0;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _walletSub;
 
@@ -52,6 +59,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void initState() {
     super.initState();
     _loadStudentProfile();
+    _loadRealStudentStats();
   }
 
   @override
@@ -85,7 +93,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
               _profileImage = (data['photoUrl'] ?? '').toString().trim();
               _totalTrips = (data['totalTrips'] as num?)?.toInt() ?? 0;
               final r = (data['rating'] as num?)?.toDouble() ?? 0.0;
-              _rating = r > 0 ? r : 5.0;
+              _rating = r > 0 ? r : 0.0;
+              _ratingCount = (data['ratingCount'] as num?)?.toInt() ?? 0;
             });
           }
         });
@@ -102,6 +111,393 @@ class _ProfileScreenState extends State<ProfileScreen> {
             );
           }
         });
+  }
+
+  /// Muat jumlah perjalanan selesai & voucher diklaim secara nyata dari Firestore (tanpa dummy).
+  Future<void> _loadRealStudentStats() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    try {
+      final results = await Future.wait([
+        FirebaseFirestore.instance
+            .collection('orders')
+            .where('passengerId', isEqualTo: uid)
+            .limit(100)
+            .get(),
+        VoucherService.fetchClaimedCount(uid),
+      ]);
+      final ordersSnap = results[0] as QuerySnapshot<Map<String, dynamic>>;
+      final voucherCount = results[1] as int;
+
+      int completed = 0;
+      double ratedSum = 0;
+      int ratedOrders = 0;
+      for (final d in ordersSnap.docs) {
+        final data = d.data();
+        if ((data['status'] ?? '').toString() == 'completed') {
+          completed++;
+        }
+        final pr = (data['passengerRating'] as num?)?.toDouble() ?? 0.0;
+        if (pr > 0) {
+          ratedSum += pr;
+          ratedOrders++;
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _completedOrdersCount = completed;
+        _claimedVoucherCount = voucherCount;
+        if (_rating <= 0 && ratedOrders > 0) {
+          _rating = ratedSum / ratedOrders;
+          _ratingCount = ratedOrders;
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _showCampusHelpCenter(
+    BuildContext context,
+    Color bg,
+    Color tp,
+    Color ts,
+    Color cardBg,
+    Color border,
+  ) async {
+    final subjectCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    bool isSending = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheet) {
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.88,
+              ),
+              decoration: BoxDecoration(
+                color: cardBg,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(28),
+                ),
+                border: Border(top: BorderSide(color: border, width: 1.5)),
+              ),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                14,
+                20,
+                MediaQuery.of(ctx).viewInsets.bottom + 24,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 44,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: ts.withValues(alpha: 0.3),
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: kPrimary.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.help_center_rounded,
+                            color: kPrimaryDeep,
+                            size: 24,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Pusat Bantuan Kampus USU',
+                                style: _body(tp, 17, FontWeight.w800),
+                              ),
+                              Text(
+                                'Layanan bantuan, kontak darurat & pelaporan kendala',
+                                style: _body(ts, 11.5, FontWeight.w500),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+
+                    // Kontak Darurat Kampus
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1A1A1A),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: kPrimary.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'KONTAK DARURAT & LAYANAN',
+                            style: TextStyle(
+                              color: kPrimary,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.0,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          _helpContactRow(
+                            Icons.local_police_rounded,
+                            'Pos Satpam Kampus USU',
+                            '061-8211633 (24 Jam)',
+                          ),
+                          const SizedBox(height: 8),
+                          _helpContactRow(
+                            Icons.support_agent_rounded,
+                            'Call Center GasKampus',
+                            '0811-6500-2026 (WhatsApp Admin)',
+                          ),
+                          const SizedBox(height: 8),
+                          _helpContactRow(
+                            Icons.mail_outline_rounded,
+                            'Email Layanan Kampus',
+                            'bantuan@gaskampus-usu.ac.id',
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Panduan / FAQ Singkat
+                    Text(
+                      'Pertanyaan Umum (FAQ)',
+                      style: _body(tp, 14, FontWeight.w800),
+                    ),
+                    const SizedBox(height: 8),
+                    _helpFaqTile(
+                      'Bagaimana cara memakai Voucher?',
+                      'Buka tab Promo → Promo Menarik → tekan Klaim Voucher, lalu buka Voucher Saya dan tekan Pakai agar langsung diarahkan ke layanan yang sesuai.',
+                      tp,
+                      ts,
+                      border,
+                    ),
+                    _helpFaqTile(
+                      'Saldo GasPay belum berubah setelah Top Up?',
+                      'Buka Dompet GasPay & Mutasi, cek bukti transaksi resmi yang tersimpan di Riwayat Mutasi Saldo. Jika masih terkendala, kirim laporan di bawah ini.',
+                      tp,
+                      ts,
+                      border,
+                    ),
+                    _helpFaqTile(
+                      'Barang tertinggal di motor driver?',
+                      'Catat ID pesanan pada tab Riwayat Pesanan lalu segera kirim laporan di bawah atau hubungi Pos Satpam USU.',
+                      tp,
+                      ts,
+                      border,
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Form Kirim Laporan Nyata ke Firestore `reports`
+                    Text(
+                      'Kirim Laporan / Kendala ke Admin',
+                      style: _body(tp, 14, FontWeight.w800),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: subjectCtrl,
+                      style: _body(tp, 13.5, FontWeight.w500),
+                      decoration: InputDecoration(
+                        hintText: 'Judul kendala (mis. Kendala pesanan / saldo)',
+                        hintStyle: _body(ts, 12.5, FontWeight.normal),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: descCtrl,
+                      maxLines: 3,
+                      style: _body(tp, 13.5, FontWeight.w500),
+                      decoration: InputDecoration(
+                        hintText: 'Jelaskan detail kendala yang kamu alami...',
+                        hintStyle: _body(ts, 12.5, FontWeight.normal),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: kPrimary,
+                          foregroundColor: kTextOnPrimary,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: isSending
+                            ? null
+                            : () async {
+                                final title = subjectCtrl.text.trim();
+                                final desc = descCtrl.text.trim();
+                                if (title.isEmpty || desc.isEmpty) {
+                                  await AppPopupDialog.showInfo(
+                                    ctx,
+                                    title: 'Data Belum Lengkap',
+                                    message:
+                                        'Isi judul dan detail kendala terlebih dahulu sebelum mengirim laporan.',
+                                    icon: Icons.warning_amber_rounded,
+                                    accentColor: Colors.orange,
+                                  );
+                                  return;
+                                }
+                                setSheet(() => isSending = true);
+                                try {
+                                  final uid =
+                                      FirebaseAuth.instance.currentUser?.uid;
+                                  await FirebaseFirestore.instance
+                                      .collection('reports')
+                                      .add({
+                                        'reporterId': uid ?? '',
+                                        'reporterName': _studentName,
+                                        'reporterRole': 'mahasiswa',
+                                        'title': title,
+                                        'category': 'Bantuan Mahasiswa',
+                                        'description': desc,
+                                        'status': 'open',
+                                        'priority': 'medium',
+                                        'createdAt':
+                                            DateTime.now().toIso8601String(),
+                                      });
+                                  if (!ctx.mounted) return;
+                                  Navigator.pop(ctx);
+                                  if (!context.mounted) return;
+                                  await AppPopupDialog.showInfo(
+                                    context,
+                                    title: 'Laporan Terkirim ke Admin',
+                                    message:
+                                        'Terima kasih, laporan "$title" sudah masuk ke panel Admin Kampus dan akan segera ditindaklanjuti.',
+                                    icon: Icons.check_circle_rounded,
+                                    accentColor: const Color(0xFF16A34A),
+                                  );
+                                } catch (e) {
+                                  setSheet(() => isSending = false);
+                                  if (!ctx.mounted) return;
+                                  await AppPopupDialog.showInfo(
+                                    ctx,
+                                    title: 'Gagal Mengirim Laporan',
+                                    message: '$e',
+                                    icon: Icons.error_outline_rounded,
+                                    accentColor: Colors.redAccent,
+                                  );
+                                }
+                              },
+                        icon: isSending
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.black,
+                                ),
+                              )
+                            : const Icon(Icons.send_rounded, size: 18),
+                        label: const Text(
+                          'Kirim Laporan ke Admin',
+                          style: TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    subjectCtrl.dispose();
+    descCtrl.dispose();
+  }
+
+  Widget _helpContactRow(IconData icon, String title, String value) {
+    return Row(
+      children: [
+        Icon(icon, color: kPrimary, size: 18),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              Text(
+                value,
+                style: const TextStyle(
+                  color: Color(0xFF94A3B8),
+                  fontSize: 11.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _helpFaqTile(
+    String q,
+    String a,
+    Color tp,
+    Color ts,
+    Color border,
+  ) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border),
+      ),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+        title: Text(q, style: _body(tp, 12.5, FontWeight.w700)),
+        children: [
+          Text(a, style: _body(ts, 12, FontWeight.normal, h: 1.4)),
+        ],
+      ),
+    );
   }
 
   Future<void> _savePhotoUrlToFirestore(String url) async {
@@ -286,24 +682,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     _profileImage = url;
                   });
                   _savePhotoUrlToFirestore(url);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      backgroundColor: const Color(0xFF1D2210),
-                      behavior: SnackBarBehavior.floating,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        side: const BorderSide(color: kPrimary),
-                      ),
-                      content: Row(
-                        children: [
-                          const Icon(Icons.check_circle_rounded,
-                              color: kPrimary, size: 20),
-                          const SizedBox(width: 10),
-                          const Text('Foto baru dari galeri berhasil dipasang!',
-                              style: TextStyle(color: Colors.white)),
-                        ],
-                      ),
-                    ),
+                  AppPopupDialog.showSuccess(
+                    context,
+                    title: 'Foto Profil Diperbarui',
+                    message: 'Foto profil baru dari galeri telah berhasil dipasang.',
                   );
                 },
                 tp: tp,
@@ -391,19 +773,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 });
                 _savePhotoUrlToFirestore(url);
                 Navigator.pop(dialogCtx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    backgroundColor: const Color(0xFF1D2210),
-                    behavior: SnackBarBehavior.floating,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      side: const BorderSide(color: kPrimary),
-                    ),
-                    content: const Text(
-                      'Foto profil berhasil diperbarui dari URL!',
-                      style: TextStyle(color: Colors.white),
-                    ),
-                  ),
+                AppPopupDialog.showSuccess(
+                  context,
+                  title: 'Foto Profil Diperbarui',
+                  message: 'Foto profil Anda berhasil diperbarui dari tautan URL.',
                 );
               }
             },
@@ -634,17 +1007,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  // 3. Stats Grid (Tanpa bagian Hemat)
+  // 3. Stats Grid (100% nyata dari Firestore — tanpa dummy)
   Widget _buildStatsGrid(Color tp, Color ts) {
+    final realTrips =
+        _completedOrdersCount > _totalTrips ? _completedOrdersCount : _totalTrips;
+    final ratingDisplay = _rating > 0
+        ? '${RatingService.formatDisplay(_rating)}${_ratingCount > 0 ? ' ($_ratingCount)' : ''}'
+        : 'Baru';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
-          _buildStatCard('PERJALANAN', '$_totalTrips', tp, ts),
+          _buildStatCard('PERJALANAN', '$realTrips', tp, ts),
           const SizedBox(width: 12),
           _buildStatCard(
             'RATING',
-            _rating.toStringAsFixed(1),
+            ratingDisplay,
             tp,
             ts,
             icon: Icons.star_rounded,
@@ -720,7 +1098,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         'icon': Icons.confirmation_number_rounded,
         'title': 'Voucher Saya',
         'subtitle': null,
-        'badge': '4',
+        'badge': _claimedVoucherCount > 0 ? '$_claimedVoucherCount' : null,
         'onTap': widget.onNavigateToPromo,
       },
       {
@@ -736,8 +1114,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       {
         'icon': Icons.help_center_rounded,
         'title': 'Pusat Bantuan Kampus',
-        'subtitle': null,
+        'subtitle': 'Kontak Satpam USU, FAQ & Kirim Laporan',
         'badge': null,
+        'onTap': () => _showCampusHelpCenter(context, bg, tp, ts, bg, border),
       },
       {
         'icon': Icons.settings_rounded,
@@ -839,7 +1218,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: () {
+          onTap: () async {
+            final confirmed = await AppPopupDialog.showConfirm(
+              context,
+              title: 'Konfirmasi Keluar Akun',
+              message:
+                  'Apakah Anda yakin ingin keluar dari akun GasKampus? Anda perlu masuk kembali untuk menggunakan layanan.',
+              icon: Icons.logout_rounded,
+              confirmText: 'Ya, Keluar',
+              cancelText: 'Batal',
+              isDanger: true,
+            );
+            if (!confirmed || !context.mounted) return;
+            await AuthService().logout();
+            if (!context.mounted) return;
             Navigator.pushAndRemoveUntil(
               context,
               MaterialPageRoute(builder: (context) => const LoginScreen()),

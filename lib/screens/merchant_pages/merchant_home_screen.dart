@@ -8,6 +8,7 @@ import '../../models/merchant_model.dart';
 import '../../services/auth_services.dart';
 import '../../services/map_route_service.dart';
 import '../../services/merchant_service.dart';
+import '../../widgets/app_popup_dialog.dart';
 import '../login_screen.dart';
 
 const Color kPrimary = Color(0xFFC0F637);
@@ -50,10 +51,18 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
   String _ownerPhone = '';
 
   String? get _uid => _auth.currentUser?.uid;
+  Stream<MerchantModel?>? _storeStream;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _ordersStream;
 
   @override
   void initState() {
     super.initState();
+    final uid = _uid;
+    if (uid != null) {
+      _storeStream = _merchantService.streamMerchantById(uid).asBroadcastStream();
+      _ordersStream =
+          _merchantService.streamMerchantOrders(uid).asBroadcastStream();
+    }
     _loadOwnerInfoAndEnsureStore();
   }
 
@@ -169,11 +178,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
                 ),
               )
             : StreamBuilder<MerchantModel?>(
-                stream: _merchantService.streamMerchantById(uid),
+                stream: _storeStream ?? const Stream.empty(),
                 builder: (context, storeSnap) {
                   final store = storeSnap.data ?? _defaultFallbackStore();
                   return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                    stream: _merchantService.streamMerchantOrders(uid),
+                    stream: _ordersStream ?? const Stream.empty(),
                     builder: (context, orderSnap) {
                       final orders = orderSnap.data?.docs ?? const [];
                       return switch (_navIndex) {
@@ -235,6 +244,16 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
     final pendingCount = orders
         .where((d) => (d.data()['status'] ?? 'pending') == 'pending')
         .length;
+    final completedDocs = orders.where((d) {
+      final st = (d.data()['status'] ?? '').toString().toLowerCase();
+      return st == 'completed' || st == 'done' || st == 'finished';
+    }).toList();
+    final completedSales = completedDocs.fold<int>(0, (acc, d) {
+      final data = d.data();
+      final sub = (data['foodSubtotal'] as num?)?.toInt();
+      final fare = (data['fareAmount'] as num?)?.toInt() ?? 0;
+      return acc + (sub != null && sub > 0 ? sub : fare);
+    });
     final availableMenus = store.menus.where((m) => m.isAvailable).length;
 
     return ListView(
@@ -398,7 +417,48 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
                 border: border,
                 tp: tp,
                 ts: ts,
-                onTap: () => setState(() => _navIndex = 2),
+                onTap: () => setState(() {
+                  _orderTabIndex = 0;
+                  _navIndex = 2;
+                }),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: _statBox(
+                label: 'Pesanan Selesai',
+                value: '${completedDocs.length}',
+                icon: Icons.check_circle_rounded,
+                accent: const Color(0xFF16A34A),
+                card: card,
+                border: border,
+                tp: tp,
+                ts: ts,
+                onTap: () => setState(() {
+                  _orderTabIndex = 2;
+                  _navIndex = 2;
+                }),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _statBox(
+                label: 'Omzet Selesai',
+                value: MerchantService.formatRupiah(completedSales),
+                icon: Icons.payments_rounded,
+                accent: const Color(0xFF0EA5E9),
+                card: card,
+                border: border,
+                tp: tp,
+                ts: ts,
+                onTap: () => setState(() {
+                  _orderTabIndex = 2;
+                  _navIndex = 2;
+                }),
               ),
             ),
           ],
@@ -779,26 +839,54 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
     required Color ts,
     required Color border,
   }) {
+    DateTime parseOrderTime(Map<String, dynamic> d) {
+      for (final k in ['completedAt', 'updatedAt', 'createdAt']) {
+        final raw = d[k];
+        if (raw is Timestamp) return raw.toDate();
+        if (raw is String) {
+          final parsed = DateTime.tryParse(raw);
+          if (parsed != null) return parsed;
+        }
+      }
+      return DateTime.fromMillisecondsSinceEpoch(0);
+    }
+
     final sorted = List<QueryDocumentSnapshot<Map<String, dynamic>>>.from(
       orders,
-    )..sort((a, b) {
-        final da = DateTime.tryParse(a.data()['createdAt']?.toString() ?? '');
-        final db = DateTime.tryParse(b.data()['createdAt']?.toString() ?? '');
-        return (db ?? DateTime.now()).compareTo(da ?? DateTime.now());
-      });
+    )..sort((a, b) => parseOrderTime(b.data()).compareTo(parseOrderTime(a.data())));
+
+    bool isBaru(String st) => st == 'pending';
+    bool isProses(String st) =>
+        st == 'accepted' ||
+        st == 'preparing' ||
+        st == 'going_to_merchant' ||
+        st == 'picked_up' ||
+        st == 'onTrip' ||
+        st == 'on_trip' ||
+        st == 'delivering';
+    bool isSelesai(String st) =>
+        st == 'completed' ||
+        st == 'done' ||
+        st == 'finished' ||
+        st == 'cancelled' ||
+        st == 'canceled';
+
+    final baruCount = sorted.where((d) => isBaru((d.data()['status'] ?? 'pending').toString())).length;
+    final prosesCount = sorted.where((d) => isProses((d.data()['status'] ?? '').toString())).length;
+    final selesaiCount = sorted.where((d) => isSelesai((d.data()['status'] ?? '').toString())).length;
 
     final filtered = sorted.where((doc) {
       final st = (doc.data()['status'] ?? 'pending').toString();
-      if (_orderTabIndex == 0) return st == 'pending';
-      if (_orderTabIndex == 1) {
-        return st == 'accepted' ||
-            st == 'preparing' ||
-            st == 'going_to_merchant' ||
-            st == 'picked_up' ||
-            st == 'onTrip';
-      }
-      return st == 'completed' || st == 'cancelled';
+      if (_orderTabIndex == 0) return isBaru(st);
+      if (_orderTabIndex == 1) return isProses(st);
+      return isSelesai(st);
     }).toList();
+
+    final tabLabels = [
+      'Baru ($baruCount)',
+      'Diproses ($prosesCount)',
+      'Selesai ($selesaiCount)',
+    ];
 
     return Column(
       children: [
@@ -829,11 +917,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
                       ),
                     ),
                     child: Text(
-                      ['Baru', 'Diproses', 'Selesai'][i],
+                      tabLabels[i],
                       textAlign: TextAlign.center,
                       style: _body(
                         _orderTabIndex == i ? tp : ts,
-                        13.5,
+                        13,
                         _orderTabIndex == i ? FontWeight.bold : FontWeight.w500,
                       ),
                     ),
@@ -998,39 +1086,151 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
                                 ),
                               ],
                             )
-                          else if (status == 'picked_up')
-                            Row(
+                          else if (status == 'picked_up' ||
+                              status == 'onTrip' ||
+                              status == 'on_trip' ||
+                              status == 'delivering')
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                const Icon(
-                                  Icons.check_circle_outline_rounded,
-                                  color: Color(0xFFFF9F43),
-                                  size: 18,
+                                Row(
+                                  children: [
+                                    Icon(
+                                      status == 'picked_up'
+                                          ? Icons.check_circle_outline_rounded
+                                          : Icons.two_wheeler_rounded,
+                                      color: status == 'picked_up'
+                                          ? const Color(0xFFFF9F43)
+                                          : kPrimaryDeep,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        status == 'picked_up'
+                                            ? 'Makanan telah diambil driver · menunggu pengantaran.'
+                                            : 'Sedang diantar ke pemesan oleh ${(data['driverName'] ?? 'driver').toString()}.',
+                                        style: _body(ts, 12, FontWeight.w600),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Makanan telah diambil driver · menunggu pengantaran.',
-                                    style: _body(ts, 12.5, FontWeight.w600),
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  onPressed: () => _merchantService
+                                      .updateOrderStatus(doc.id, 'completed'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFF16A34A),
+                                    side: const BorderSide(
+                                      color: Color(0xFF16A34A),
+                                    ),
+                                    shape: const StadiumBorder(),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 17,
+                                  ),
+                                  label: const Text(
+                                    'Tandai Pesanan Selesai',
+                                    style: TextStyle(fontWeight: FontWeight.bold),
                                   ),
                                 ),
                               ],
                             )
-                          else if (status == 'onTrip')
-                            Row(
-                              children: [
-                                const Icon(
-                                  Icons.two_wheeler_rounded,
-                                  color: kPrimaryDeep,
-                                  size: 18,
+                          else if (status == 'completed' ||
+                              status == 'done' ||
+                              status == 'finished')
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF16A34A)
+                                    .withValues(alpha: isDark ? 0.16 : 0.10),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: const Color(0xFF16A34A)
+                                      .withValues(alpha: 0.4),
                                 ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Sedang diantar ke pemesan (driver akan centang Saya Sudah Sampai).',
-                                    style: _body(ts, 12, FontWeight.w600),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.check_circle_rounded,
+                                    color: Color(0xFF16A34A),
+                                    size: 20,
                                   ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Pesanan Selesai · Lunas',
+                                          style: _body(
+                                            const Color(0xFF16A34A),
+                                            12.5,
+                                            FontWeight.bold,
+                                          ),
+                                        ),
+                                        if ((data['driverName'] ?? '')
+                                            .toString()
+                                            .trim()
+                                            .isNotEmpty)
+                                          Text(
+                                            'Diantar oleh ${data['driverName']}',
+                                            style: _body(ts, 11, FontWeight.w500),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                  if ((data['foodSubtotal'] as num?) != null)
+                                    Text(
+                                      'Menu: ${MerchantService.formatRupiah((data['foodSubtotal'] as num).toInt())}',
+                                      style: _body(tp, 11.5, FontWeight.w700),
+                                    ),
+                                ],
+                              ),
+                            )
+                          else if (status == 'cancelled' ||
+                              status == 'canceled')
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.redAccent
+                                    .withValues(alpha: isDark ? 0.16 : 0.08),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: Colors.redAccent.withValues(alpha: 0.4),
                                 ),
-                              ],
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.cancel_rounded,
+                                    color: Colors.redAccent,
+                                    size: 19,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Pesanan Dibatalkan${(data['cancelReason'] ?? '').toString().trim().isNotEmpty ? ' · ${data['cancelReason']}' : ''}',
+                                      style: _body(
+                                        Colors.redAccent,
+                                        12,
+                                        FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                         ],
                       ),
@@ -1422,12 +1622,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
                             final bytes = await picked.readAsBytes();
                             if (bytes.length > 500 * 1024) {
                               if (sheetCtx.mounted) {
-                                ScaffoldMessenger.of(sheetCtx).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Ukuran gambar terlalu besar (maks 500 KB).',
-                                    ),
-                                  ),
+                                await AppPopupDialog.showWarning(
+                                  sheetCtx,
+                                  title: 'Ukuran Gambar Terlalu Besar',
+                                  message:
+                                      'Ukuran foto banner maksimal 500 KB. Pilih gambar lain yang lebih ringan.',
                                 );
                               }
                               return;
@@ -1707,12 +1906,11 @@ class _MerchantHomeScreenState extends State<MerchantHomeScreen> {
                             final bytes = await picked.readAsBytes();
                             if (bytes.length > 350 * 1024) {
                               if (sheetCtx.mounted) {
-                                ScaffoldMessenger.of(sheetCtx).showSnackBar(
-                                  const SnackBar(
-                                    content: Text(
-                                      'Ukuran foto menu maksimal 350 KB.',
-                                    ),
-                                  ),
+                                await AppPopupDialog.showWarning(
+                                  sheetCtx,
+                                  title: 'Ukuran Foto Terlalu Besar',
+                                  message:
+                                      'Ukuran foto menu maksimal 350 KB. Pilih gambar yang lebih kecil.',
                                 );
                               }
                               return;

@@ -53,15 +53,19 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   String _verificationStatus = 'pending';
   String _verificationNote = '';
   bool _profileLoaded = false;
+  String? _boundDriverUid;
 
   bool get _canTakeOrders =>
       _isActive && _isVerified && _verificationStatus == 'approved';
   bool get _effectiveOnline => _canTakeOrders && _isWorking;
 
-  // Stream subscription
+  // Stream subscription & cached streams (hemat kuota Firestore)
   StreamSubscription? _userSub;
   StreamSubscription? _walletSub;
   StreamSubscription<DriverGpsResult>? _gpsStreamSub;
+  Stream<int>? _unreadNotifStream;
+  Stream<DriverScheduleState>? _shiftStream;
+  Future<QuerySnapshot<Map<String, dynamic>>>? _leaderboardFuture;
 
   // Lokasi perangkat real-time (GPS)
   LatLng _driverGps = MapRouteService.lastKnownDriverGps?.position ??
@@ -77,14 +81,25 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _boundDriverUid = FirebaseAuth.instance.currentUser?.uid;
+    if (_boundDriverUid != null) {
+      _unreadNotifStream = NotificationService.streamUnreadCount(
+        _boundDriverUid!,
+      ).asBroadcastStream();
+      _shiftStream = DriverShiftService.streamSchedule(
+        _boundDriverUid!,
+      ).asBroadcastStream();
+    }
     _listenToFirebaseData();
     _initDeviceGps();
     _presenceTimer = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) => _syncPresence(),
+      const Duration(seconds: 120),
+      (_) {
+        if (_effectiveOnline) _syncPresence();
+      },
     );
     _onlineHoursTimer = Timer.periodic(
-      const Duration(minutes: 1),
+      const Duration(minutes: 3),
       (_) {
         final uid = FirebaseAuth.instance.currentUser?.uid;
         if (uid != null && _effectiveOnline) {
@@ -94,19 +109,28 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     );
   }
 
-  Future<void> _syncPresence() async {
+  Future<QuerySnapshot<Map<String, dynamic>>> _loadLeaderboardOnce() {
+    return FirebaseFirestore.instance
+        .collection('users')
+        .where('role', isEqualTo: 'driver_umum')
+        .limit(30)
+        .get();
+  }
+
+  Future<void> _syncPresence({bool force = false}) async {
     if (!_profileLoaded) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || (_boundDriverUid != null && uid != _boundDriverUid)) {
+      return;
+    }
     await _dispatch.syncDriverPresence(
+      driverUid: _boundDriverUid,
       isOnline: _effectiveOnline,
       canTakeOrders: _canTakeOrders,
       position: _driverGps,
-      role: 'driver_umum',
-      name: _driverName,
-      vehicleBrand: _vehicleBrand,
-      vehiclePlate: _vehiclePlate,
+      force: force,
     );
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null && _activeOrderId != null && _activeOrderId!.isNotEmpty) {
+    if (_activeOrderId != null && _activeOrderId!.isNotEmpty) {
       await MapRouteService.syncDriverLocation(
         driverId: uid,
         position: _driverGps,
@@ -133,7 +157,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
         _driverGps = liveGps.position;
         _isRealGps = true;
       });
-      if (moved > 25) {
+      if (_effectiveOnline && moved > 40) {
         _syncPresence();
       }
       if (moved > 35 ||
@@ -158,16 +182,13 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     _walletSub?.cancel();
     _gpsStreamSub?.cancel();
     final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null) {
+    if (uid != null && (_boundDriverUid == null || uid == _boundDriverUid)) {
       DriverShiftService.recordOnlineStateChange(uid, false);
     }
     _dispatch.syncDriverPresence(
+      driverUid: _boundDriverUid,
       isOnline: false,
       position: _driverGps,
-      role: 'driver_umum',
-      name: _driverName,
-      vehicleBrand: _vehicleBrand,
-      vehiclePlate: _vehiclePlate,
     );
     super.dispose();
   }
@@ -223,8 +244,9 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
             _didInitialPresenceSync = true;
             _syncPresence();
             DriverShiftService.recordOnlineStateChange(user.uid, _effectiveOnline);
-          } else if (!canDrive) {
-            _syncPresence();
+          } else if (!canDrive && data['isOnline'] == true) {
+            // Hanya paksa offline sekali bila Firestore masih menandai online
+            _syncPresence(force: true);
             DriverShiftService.recordOnlineStateChange(user.uid, false);
           }
         }
@@ -264,17 +286,10 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     }
 
     setState(() => _isWorking = val);
-    await _syncPresence();
+    await _syncPresence(force: true);
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       DriverShiftService.recordOnlineStateChange(user.uid, val);
-      try {
-        await FirebaseFirestore.instance.collection('users').doc(user.uid).set({
-          'isOnline': val,
-          'lastSeenAt': DateTime.now().toIso8601String(),
-          'updatedAt': DateTime.now().toIso8601String(),
-        }, SetOptions(merge: true));
-      } catch (_) {}
     }
   }
 
@@ -595,6 +610,10 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
                     onTap: () {
                       setState(() {
                         _isLeaderboardExpanded = !_isLeaderboardExpanded;
+                        if (_isLeaderboardExpanded &&
+                            _leaderboardFuture == null) {
+                          _leaderboardFuture = _loadLeaderboardOnce();
+                        }
                       });
                     },
                     child: Container(
@@ -612,11 +631,7 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
                   ),
                   const SizedBox(width: 8),
                   StreamBuilder<int>(
-                    stream: FirebaseAuth.instance.currentUser?.uid != null
-                        ? NotificationService.streamUnreadCount(
-                            FirebaseAuth.instance.currentUser!.uid,
-                          )
-                        : const Stream<int>.empty(),
+                    stream: _unreadNotifStream ?? const Stream<int>.empty(),
                     builder: (context, notifSnap) {
                       final unread = notifSnap.data ?? 0;
                       return GestureDetector(
@@ -1071,13 +1086,10 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
     final cardBg = isDark ? const Color(0xFF1E293B) : Colors.white;
     final borderColor = isDark ? const Color(0xFF334110) : const Color(0xFFE2E8F0);
     final textColorPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-    final uid = FirebaseAuth.instance.currentUser?.uid;
     final now = DateTime.now();
 
     return StreamBuilder<DriverScheduleState>(
-      stream: uid != null
-          ? DriverShiftService.streamSchedule(uid)
-          : Stream.value(DriverScheduleState.defaults(now)),
+      stream: _shiftStream ?? Stream.value(DriverScheduleState.defaults(now)),
       builder: (context, snapshot) {
         final state = snapshot.data ?? DriverScheduleState.defaults(now);
         final picked = DriverShiftService.pickCurrentOrNextShift(state.shifts, now);
@@ -1282,11 +1294,8 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
             ),
           ],
         ),
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: FirebaseFirestore.instance
-              .collection('users')
-              .where('role', isEqualTo: 'driver_umum')
-              .snapshots(),
+        child: FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          future: _leaderboardFuture,
           builder: (context, snapshot) {
             final docs = snapshot.data?.docs ?? [];
             final ranked = docs.map((d) {
@@ -1313,13 +1322,25 @@ class _DriverUmumHomeScreenState extends State<DriverUmumHomeScreen> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
                   children: [
-                    Icon(Icons.emoji_events_rounded, color: Colors.amber, size: 16),
-                    SizedBox(width: 8),
-                    Text(
-                      'Leaderboard Driver Umum (Real-Time)',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    const Icon(Icons.emoji_events_rounded, color: Colors.amber, size: 16),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Leaderboard Driver Umum',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(99),
+                      onTap: () => setState(
+                        () => _leaderboardFuture = _loadLeaderboardOnce(),
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(Icons.refresh_rounded, size: 16),
+                      ),
                     ),
                   ],
                 ),
@@ -1518,6 +1539,7 @@ class _HotspotRadarSheetState extends State<_HotspotRadarSheet> {
         stream: FirebaseFirestore.instance
             .collection('orders')
             .where('status', whereIn: ['searching', 'pending'])
+            .limit(25)
             .snapshots(),
         builder: (context, orderSnap) {
           final liveOrders = orderSnap.data?.docs ?? [];
@@ -1567,7 +1589,7 @@ class _HotspotRadarSheetState extends State<_HotspotRadarSheet> {
                           SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Peta Radar & Hotspot USU',
+                              'Peta Area Ramai Kampus USU',
                               style: TextStyle(
                                 fontSize: 17,
                                 fontWeight: FontWeight.bold,
@@ -1591,7 +1613,7 @@ class _HotspotRadarSheetState extends State<_HotspotRadarSheet> {
                 ),
                 const SizedBox(height: 12),
 
-                // Peta Hotspot Kampus + GPS Driver + Order Menunggu
+                // Peta Area Ramai Kampus + GPS Driver + Order Menunggu
                 ClipRRect(
                   borderRadius: BorderRadius.circular(18),
                   child: SizedBox(
